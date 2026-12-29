@@ -1,0 +1,63 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rental.lifecycle_changed.schema.json",
+  "title": "rental.lifecycle_changed",
+  "description": "The rental-service CORE reports the lifecycle of a rental as the member sees it. Emitted by rental-service only.",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "rental.lifecycle_changed"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rental_id",
+        "owner_sub",
+        "backend",
+        "state"
+      ],
+      "properties": {
+        "rental_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "owner_sub": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "backend": {
+          "type": "string"
+        },
+        "plan": {
+          "type": "string"
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "requested",
+            "provisioning",
+            "active",
+            "expiring",
+            "stopped",
+            "failed",
+            "deleted"
+          ]
+        },
+        "reason": {
+          "type": "string"
+        },
+        "delete_after": {
+          "type": "string",
+          "format": "date-time",
+          "description": "optional: until when the data is kept after the rental stopped"
+        }
+      }
+    }
+  }
+}

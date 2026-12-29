@@ -1,0 +1,197 @@
+import { readFile } from 'node:fs/promises';
+import { randomUUID } from 'node:crypto';
+import { dirname, join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import Fastify, { LogController, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
+import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from 'prom-client';
+import type { Oidc } from './auth/oidc.js';
+import type { Db } from './db.js';
+import { registerOutboxMetrics } from './outbox/relay.js';
+import { HttpProblem, problemBody } from './problem.js';
+import { ALL_STATES, type Rentals } from './rentals/service.js';
+import { registerAdmin } from './web/admin.js';
+import { registerCatalogue } from './web/catalogue.js';
+import { errorPage } from './web/common.js';
+import { setInbox, setLinks } from './web/layout.js';
+import { registerRentals } from './web/rentals.js';
+import { registerServices } from './web/services.js';
+import type { BackendMode } from './config.js';
+import type { Unread } from './inbox.js';
+
+/** Over HTTPS the __Host- prefix is used: then no other site below the same domain (such as a student's page) can set this cookie. */
+export const sessionCookie = (secure: boolean) => (secure ? '__Host-rs_session' : 'rs_session');
+const ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
+const ASSETS: Record<string, string> = { 'logo-on-light.png': 'image/png', 'logo-on-dark.png': 'image/png', 'montserrat.woff2': 'font/woff2' };
+
+export interface AppDeps {
+  pool: Db;
+  rentals: Rentals;
+  oidc: Oidc;
+  registry: Registry;
+  logLevel?: string;
+  publicUrl: string;
+  cookieSecure: boolean;
+  ledgerMode: 'stub' | 'http';
+  backendModes: Record<string, BackendMode>;
+  adminRequireMfa: boolean;
+  displayTz?: string;
+  links?: [string, string][];
+  templateUrl?: string;
+  /** Where the sign-out form may lead: the login server. */
+  issuer: string;
+  /** The number at the bell. */
+  unread?: Unread;
+  /** Campus Git signs its push messages with it. Unset: the address does not exist. */
+  pushSecret?: string;
+  /** extra readiness checks (name -> check) */
+  ready?: Record<string, () => Promise<unknown>>;
+  logger?: boolean;
+}
+
+function cookies(req: FastifyRequest): Record<string, string> {
+  const out: Record<string, string> = {};
+  for (const part of (req.headers.cookie ?? '').split(';')) {
+    const i = part.indexOf('=');
+    if (i > 0) out[part.slice(0, i).trim()] = part.slice(i + 1).trim();
+  }
+  return out;
+}
+
+const wantsHtml = (req: FastifyRequest) => !req.url.startsWith('/v1/') && (req.headers.accept ?? '').includes('text/html') || req.method === 'POST' && (req.headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded');
+
+export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
+  const SESSION_COOKIE = sessionCookie(d.cookieSecure);
+  const app = Fastify({
+    logger: d.logger === false ? false : {
+      level: d.logLevel ?? 'info',
+      base: { service: 'rental-service' },
+      timestamp: () => `,"ts":"${new Date().toISOString()}"`,
+      formatters: { level: (label) => ({ level: label }) },
+      messageKey: 'msg',
+      // No addresses of people and nothing after "?": sign-in codes and user ids travel there.
+      serializers: { req: (r: FastifyRequest) => ({ method: r.method, path: r.url.split('?')[0] }) },
+    },
+    logController: new LogController({ requestIdLogLabel: 'request_id' }),
+    genReqId: (req) => {
+      const h = req.headers['x-request-id'];
+      return typeof h === 'string' && /^[A-Za-z0-9._-]{1,100}$/.test(h) ? h : randomUUID();
+    },
+    bodyLimit: 64 * 1024,
+  });
+
+  app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => {
+    // A field that comes more than once (ticked boxes) becomes a list.
+    const out: Record<string, string | string[]> = Object.create(null) as Record<string, string | string[]>;
+    for (const [k, v] of new URLSearchParams(body as string)) {
+      const had = out[k];
+      out[k] = had === undefined ? v : ([] as string[]).concat(had, v);
+    }
+    done(null, out);
+  });
+
+  // ---------------------------------------------------------------------------------------------------- metrics
+  const reg = d.registry;
+  collectDefaultMetrics({ register: reg });
+  const requests = new Counter({ name: 'http_requests_total', help: 'HTTP requests', labelNames: ['method', 'route', 'status'], registers: [reg] });
+  const latency = new Histogram({ name: 'http_request_duration_seconds', help: 'HTTP latency', labelNames: ['method', 'route'], registers: [reg] });
+  new Gauge({
+    name: 'rentals', help: 'Rentals by state', labelNames: ['state'], registers: [reg],
+    async collect() {
+      const c = await d.rentals.counts().catch(() => ({} as Record<string, number>));
+      for (const s of ALL_STATES) this.set({ state: s }, c[s] ?? 0);
+    },
+  });
+  registerOutboxMetrics(reg, d.pool);
+
+  // No scripts at all. form-action also covers the redirect after signing out.
+  const csp = `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; form-action 'self' ${new URL(d.issuer).origin}; base-uri 'none'; frame-ancestors 'none'`;
+  if (d.links) setLinks(d.links);
+  setInbox(`${d.issuer}/inbox`);
+  app.addHook('onRequest', async (req, reply) => {
+    reply.header('X-Request-Id', req.id);
+    reply.header('Content-Security-Policy', csp);
+    reply.header('X-Content-Type-Options', 'nosniff');
+    reply.header('Referrer-Policy', 'same-origin');
+    reply.header('X-Frame-Options', 'DENY');
+    (req as unknown as { _t: bigint })._t = process.hrtime.bigint();
+  });
+  app.addHook('onResponse', async (req, reply) => {
+    const route = req.routeOptions.url ?? 'unmatched';
+    requests.inc({ method: req.method, route, status: reply.statusCode });
+    latency.observe({ method: req.method, route }, Number(process.hrtime.bigint() - (req as unknown as { _t: bigint })._t) / 1e9);
+  });
+
+  // ---------------------------------------------------------------------------------------------------- session
+  app.decorateRequest('viewer', undefined);
+  app.addHook('preHandler', async (req) => {
+    if (req.url.startsWith('/assets/') || ['/healthz', '/readyz', '/metrics'].includes(req.url)) return;
+    const s = await d.oidc.session(cookies(req)[SESSION_COOKIE]);
+    if (s) {
+      req.viewer = { sub: s.sub, name: s.name, email: s.email, roles: s.roles, csrf: s.csrf, mfa: s.mfa };
+      req.log = req.log.child({ sub: s.sub });
+      if (d.unread && s.access_token && req.method === 'GET' && (req.headers.accept ?? '').includes('text/html')) req.viewer.unread = await d.unread(s.sub, s.access_token);
+    }
+  });
+
+  app.setErrorHandler((err: Error & { statusCode?: number; validation?: unknown }, req, reply) => {
+    const p = err instanceof HttpProblem ? err
+      : err.statusCode && err.statusCode < 500 ? new HttpProblem(err.statusCode, 'invalid_request', err.message)
+        : new HttpProblem(500, 'internal', 'Something went wrong', 'Please try again. If it keeps happening, tell the club with the request id ' + req.id + '.');
+    if (p.status >= 500) req.log.error({ err }, 'request failed');
+    if (wantsHtml(req)) return errorPage(reply, req.viewer, p);
+    return reply.status(p.status).type('application/problem+json').send(problemBody(p, req.url, req.id));
+  });
+  app.setNotFoundHandler((req, reply) => {
+    const p = new HttpProblem(404, 'not_found', 'Page not found');
+    if (wantsHtml(req)) return errorPage(reply, req.viewer, p);
+    return reply.status(404).type('application/problem+json').send(problemBody(p, req.url, req.id));
+  });
+
+  // ---------------------------------------------------------------------------------------------------- health
+  app.get('/healthz', async () => ({ status: 'ok' }));
+  app.get('/readyz', async (req, reply) => {
+    const checks: Record<string, () => Promise<unknown>> = { database: () => d.pool.query('SELECT 1'), ...(d.ready ?? {}) };
+    const failed: string[] = [];
+    await Promise.all(Object.entries(checks).map(async ([n, c]) => { try { await c(); } catch { failed.push(n); } }));
+    if (failed.length) {
+      req.log.warn({ failed }, 'not ready');
+      return reply.status(503).type('application/problem+json').send(problemBody(new HttpProblem(503, 'not_ready', 'Not ready', `unavailable: ${failed.join(', ')}`), req.url, req.id));
+    }
+    return { status: 'ready' };
+  });
+  app.get('/metrics', async (_req, reply) => reply.type(reg.contentType).send(await reg.metrics()));
+
+  app.get<{ Params: { name: string } }>('/assets/:name', async (req, reply) => {
+    const type = ASSETS[req.params.name];
+    if (!type) throw new HttpProblem(404, 'not_found', 'Not found');
+    return reply.type(type).header('Cache-Control', 'public, max-age=86400').send(await readFile(join(ASSETS_DIR, req.params.name)));
+  });
+
+  // ---------------------------------------------------------------------------------------------------- sign-in
+  const cookie = (reply: FastifyReply, value: string, maxAge: number) =>
+    reply.header('Set-Cookie', `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${d.cookieSecure ? '; Secure' : ''}`);
+
+  app.get<{ Querystring: { return_to?: string } }>('/login', async (req, reply) => reply.redirect(await d.oidc.begin(req.query.return_to ?? '/'), 302));
+  app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/auth/callback', async (req, reply) => {
+    if (req.query.error || !req.query.code || !req.query.state) throw new HttpProblem(400, 'login_failed', 'Sign-in was cancelled or failed', 'Please try again.');
+    const { sessionId, returnTo } = await d.oidc.finish(req.query.code, req.query.state);
+    cookie(reply, sessionId, 8 * 3600);
+    return reply.redirect(returnTo, 303);
+  });
+  app.post('/logout', async (req, reply) => {
+    const b = (req.body ?? {}) as Record<string, unknown>;
+    if (req.viewer && b.csrf !== req.viewer.csrf) throw new HttpProblem(403, 'csrf', 'This form expired', 'Please reload the page and try again.');
+    const to = await d.oidc.logout(cookies(req)[SESSION_COOKIE], `${d.publicUrl}/`);
+    cookie(reply, '', 0);
+    return reply.redirect(to, 303);
+  });
+
+  const pages = {
+    rentals: d.rentals, ledgerMode: d.ledgerMode, backendModes: d.backendModes, adminRequireMfa: d.adminRequireMfa, displayTz: d.displayTz ?? 'UTC', templateUrl: d.templateUrl,
+  };
+  registerCatalogue(app, pages);
+  registerRentals(app, pages);
+  registerAdmin(app, pages);
+  registerServices(app, { rentals: d.rentals, oidc: d.oidc, pushSecret: d.pushSecret });
+  return app;
+}

@@ -1,0 +1,12 @@
+NOT under the MIT licence:
+
+  assets/logo-on-light.png, assets/logo-on-dark.png     the logo of the student club CRISPR; it belongs to the club, all rights reserved.
+                                                        It is also visible in docs/rentals.png. If you use this code, put your own logo there.
+
+Parts of this repository that others made and that keep their own licence:
+
+  assets/montserrat.woff2     the font Montserrat, Copyright 2024 The Montserrat.Git Project Authors,
+                              SIL Open Font License 1.1, text in assets/montserrat-OFL.txt
+
+Programs that are downloaded when you build or start this, and are not part of this repository:
+PostgreSQL, RabbitMQ and Node.js (container images) and the npm packages named in package-lock.json.

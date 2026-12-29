@@ -1,0 +1,146 @@
+# rental-service: the rental core (catalogue, tokens, lifecycle, admin) + its own Postgres database "rental".
+# Isolated compose project. Removable with one command:   docker compose -p rental-service down   (add -v only to destroy data)
+# Limits: db 512m/0.5 CPU, migrate 256m, app 384m/0.5 CPU, each with a process limit. Nothing runs as root, every file system is read-only except
+# the database volume and /tmp. No Docker socket, no host networking, Postgres not published.
+name: rental-service
+
+x-hardening: &hardening
+  cap_drop: [ALL]
+  security_opt: [no-new-privileges:true]
+
+services:
+  db:
+    image: docker.io/library/postgres:17.12-alpine@sha256:84962f84a57fd2e6333de040999ad81cb6497e10bbf428579955fec06c5db325
+    restart: unless-stopped
+    user: "70:70"
+    read_only: true
+    tmpfs: [/tmp, "/var/run/postgresql:mode=1777"]
+    pids_limit: 200
+    environment:
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?set in .env}
+      RENTAL_MIGRATE_PASSWORD: ${RENTAL_MIGRATE_PASSWORD:?set in .env}
+      RENTAL_APP_PASSWORD: ${RENTAL_APP_PASSWORD:?set in .env}
+      RENTAL_RO_PASSWORD: ${RENTAL_RO_PASSWORD:?set in .env}
+    volumes:
+      - pgdata:/var/lib/postgresql/data
+      - ./db-init.sh:/docker-entrypoint-initdb.d/10-init.sh:ro,z
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres -d rental"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+    mem_limit: 512m
+    cpus: 0.5
+    <<: *hardening
+    networks: [rental-service]
+
+  migrate:
+    image: ${IMAGE_REPO:-localhost/rental-service}:${IMAGE_TAG:-local}
+    build: { context: .., dockerfile: Dockerfile }
+    restart: "no"
+    command: ["node", "node_modules/node-pg-migrate/bin/node-pg-migrate.js", "up", "-m", "migrations", "--migration-file-language", "sql", "--database-url-var", "DATABASE_MIGRATE_URL"]
+    environment:
+      DATABASE_MIGRATE_URL: postgres://rental_migrate:${RENTAL_MIGRATE_PASSWORD}@db:5432/rental
+    depends_on:
+      db: { condition: service_healthy }
+    read_only: true
+    pids_limit: 64
+    mem_limit: 256m
+    cpus: 0.5
+    <<: *hardening
+    networks: [rental-service]
+
+  app:
+    image: ${IMAGE_REPO:-localhost/rental-service}:${IMAGE_TAG:-local}
+    restart: unless-stopped
+    environment:
+      PORT: "18400"
+      LOG_LEVEL: ${LOG_LEVEL:-info}
+      DATABASE_URL: postgres://rental_app:${RENTAL_APP_PASSWORD}@db:5432/rental
+      PUBLIC_URL: ${PUBLIC_URL:-http://localhost:18400}
+      OIDC_ISSUER: ${OIDC_ISSUER:-http://oidc.localhost:8181/crisper}
+      # Where this server reaches Crispr One (it may be another machine). OIDC_ISSUER is the address people's browsers use.
+      IDENTITY_URL: ${IDENTITY_URL:-}
+      # NOT "rental-service": that is our service client, and Crispr One cannot start with one name twice.
+      OIDC_CLIENT_ID: ${OIDC_CLIENT_ID:-rental-portal}
+      OIDC_CLIENT_SECRET: ${OIDC_CLIENT_SECRET:-}
+      ADMIN_REQUIRE_MFA: ${ADMIN_REQUIRE_MFA:-true}
+      TOKEN_EXEMPT_ROLES: ${TOKEN_EXEMPT_ROLES:-teacher}
+      ENV_NAME: ${ENV_NAME:-dev}
+      # Student sites: the same value as APPS_DOMAIN in hosting
+      APPS_DOMAIN: ${APPS_DOMAIN:-}
+      PORTAL_LINKS: ${PORTAL_LINKS:-}
+      DISPLAY_TZ: ${DISPLAY_TZ:-UTC}
+      STATIC_TEMPLATE_URL: ${STATIC_TEMPLATE_URL:-}
+      # Push to deploy: both or neither. The secret is PUSH_WEBHOOK_SECRET of Campus Git.
+      CAMPUS_GIT_URL: ${CAMPUS_GIT_URL:-}
+      PUSH_WEBHOOK_SECRET: ${PUSH_WEBHOOK_SECRET:-}
+      # Ledger
+      LEDGER_MODE: ${LEDGER_MODE:-}
+      LEDGER_URL: ${LEDGER_URL:-}
+      LEDGER_TOKEN_URL: ${LEDGER_TOKEN_URL:-}
+      LEDGER_CLIENT_SECRET: ${LEDGER_CLIENT_SECRET:-}
+      LEDGER_STUB_START_BALANCE: ${LEDGER_STUB_START_BALANCE:-100}
+      # Platforms: http, off (not connected yet: hidden) or stub (development only). Unset: stub in development, off everywhere else.
+      BACKEND_HOSTING_MODE: ${BACKEND_HOSTING_MODE:-}
+      BACKEND_HOSTING_URL: ${BACKEND_HOSTING_URL:-}
+      BACKEND_LINUX_INSTANCES_MODE: ${BACKEND_LINUX_INSTANCES_MODE:-}
+      BACKEND_LINUX_INSTANCES_URL: ${BACKEND_LINUX_INSTANCES_URL:-}
+      BACKEND_GAME_LOBBIES_MODE: ${BACKEND_GAME_LOBBIES_MODE:-}
+      BACKEND_GAME_LOBBIES_URL: ${BACKEND_GAME_LOBBIES_URL:-}
+      BACKEND_CLIENT_SECRET: ${BACKEND_CLIENT_SECRET:-}
+      BACKEND_TOKEN_URL: ${BACKEND_TOKEN_URL:-}
+      # The backends' private certificates, one PEM file. Certificate checking is never switched off.
+      NODE_EXTRA_CA_CERTS: /certs/backends-ca.pem
+      STUB_PROVISION_SECONDS: ${STUB_PROVISION_SECONDS:-8}
+      # Export downloads (only signs links). Without them exports are off: the pages do not offer them
+      S3_ENDPOINT: ${S3_ENDPOINT:-}
+      S3_REGION: ${S3_REGION:-garage}
+      S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
+      S3_SECRET_KEY: ${S3_SECRET_KEY:-}
+      S3_EXPORTS_BUCKET: ${S3_EXPORTS_BUCKET:-exports}
+      # Policy
+      RENTALS_PAUSED: ${RENTALS_PAUSED:-false}
+      MAX_ACTIVE_RENTALS_PER_USER: ${MAX_ACTIVE_RENTALS_PER_USER:-3}
+      MAX_CPU_MILLICORES_PER_USER: ${MAX_CPU_MILLICORES_PER_USER:-4000}
+      MAX_MEMORY_MIB_PER_USER: ${MAX_MEMORY_MIB_PER_USER:-4096}
+      MAX_STORAGE_GIB_PER_USER: ${MAX_STORAGE_GIB_PER_USER:-40}
+      GRACE_FRACTION: ${GRACE_FRACTION:-0.25}
+      STOPPED_KEEP_DAYS: ${STOPPED_KEEP_DAYS:-14}
+      AMQP_URL: ${AMQP_URL:-}
+      # true only on a laptop, whose broker has no operator: the app then makes its own queues. Refused outside development.
+      AMQP_DECLARE: ${AMQP_DECLARE:-}
+    volumes:
+      - ./certs:/certs:ro,z
+    ports:
+      # BIND_ADDR: the internal address of the server. Never 0.0.0.0.
+      - "${BIND_ADDR:-127.0.0.1}:18400:18400"
+    depends_on:
+      db: { condition: service_healthy }
+      migrate: { condition: service_completed_successfully }
+    read_only: true
+    tmpfs: [/tmp]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:18400/healthz').then(r=>process.exit(r.ok?0:1),()=>process.exit(1))"]
+      interval: 15s
+      timeout: 3s
+      start_period: 10s
+    pids_limit: 128
+    mem_limit: 384m
+    cpus: 0.5
+    <<: *hardening
+    stop_grace_period: 20s
+    # crisper-shared: the event broker (crisper-broker), and on a developer's machine the stand-in login.
+    networks: [rental-service, crisper-shared]
+
+volumes:
+  pgdata:
+
+networks:
+  rental-service:
+    # Fixed, because a network that Docker picks can collide with one the machine already uses. SUBNET in .env changes it.
+    ipam:
+      config:
+        - subnet: ${SUBNET:-10.90.6.0/24}
+  crisper-shared:
+    external: true

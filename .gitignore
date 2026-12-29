@@ -1,0 +1,10 @@
+# secrets, and what the scripts write
+.env
+.env.*
+certs/
+backups/
+DEPLOYED
+node_modules/
+dist/
+# notes about a real installation never belong here (.github/check-public.sh)
+/notes/

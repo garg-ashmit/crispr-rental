@@ -1,0 +1,14 @@
+[Unit]
+Description=Rentals: nightly database dump
+After=docker.service
+Requires=docker.service
+
+[Service]
+Type=oneshot
+# the normal user that runs up.sh; change the name and the two paths to yours
+User=deploy
+WorkingDirectory=/srv/apps/rental-service/deploy
+ExecStart=/srv/apps/rental-service/deploy/backup.sh
+Nice=19
+IOSchedulingClass=idle
+TimeoutStartSec=30min

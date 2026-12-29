@@ -1,0 +1,60 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "rental.state_changed.schema.json",
+  "title": "rental.state_changed",
+  "description": "A BACKEND (hosting, linux-instances, game-lobbies) reports the state of one rental. Emitted by backends only.",
+  "allOf": [
+    {
+      "$ref": "envelope.schema.json"
+    }
+  ],
+  "type": "object",
+  "properties": {
+    "type": {
+      "const": "rental.state_changed"
+    },
+    "data": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "rental_id",
+        "backend",
+        "state",
+        "reason",
+        "owner_sub"
+      ],
+      "properties": {
+        "rental_id": {
+          "type": "string",
+          "format": "uuid"
+        },
+        "backend": {
+          "type": "string",
+          "enum": [
+            "hosting",
+            "linux-instances",
+            "game-lobbies"
+          ]
+        },
+        "state": {
+          "type": "string",
+          "enum": [
+            "pending",
+            "running",
+            "suspended",
+            "failed",
+            "deleted"
+          ]
+        },
+        "reason": {
+          "type": "string",
+          "description": "plain language, same text as GET message"
+        },
+        "owner_sub": {
+          "type": "string",
+          "format": "uuid"
+        }
+      }
+    }
+  }
+}

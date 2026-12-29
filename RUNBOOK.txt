@@ -1,0 +1,121 @@
+RUNBOOK   (version 0.3.0)        what it is and how it works: README.md
+======================================================================
+What it is   The rental core: catalogue, tokens (one hold per period), lifecycle, metering, exports, portal, admin. Port 18400.
+             It never runs student code. Node 22, Fastify, PostgreSQL ("rental"), RabbitMQ, sign-in through "Crispr One", an OpenID Connect provider with a token ledger that is a separate project.
+Code         src/rentals/  service.ts (what members do)  lifecycle.ts (the engine)  billing.ts (periods and the ledger)  metering.ts  exports.ts  push.ts (push to deploy)
+             problems.ts (what admins must look at)  admin.ts  spec.ts
+             src/backends/ (operations, http driver, stub, off)   src/ledger/   src/events/   src/outbox/   src/inbox.ts (bell)   src/web/ (pages, no scripts)   migrations/
+
+DEVELOP
+  npm ci ; npm run demo            the app with a stand-in login, simulated ledger and platforms: http://localhost:18400      node dev/smoke.mjs checks it
+  npm run test:all                 starts a throwaway PostgreSQL (podman or docker) and runs all tests.    dev/test-pg.sh stop   removes it. Not while the demo runs: same database
+  npm run test:broker              the connection to a real RabbitMQ 4.4.2 in which this app may create nothing.    dev/test-broker.sh stop   removes it
+
+START FROM NOTHING   (a Linux server with Docker and its compose plugin)
+  Needed first:  - a Docker network "crisper-shared" with a RabbitMQ in it, a broker user "rental-service" and its queues (CONNECTING, The broker)
+                 - the login server and the ledger, with the two clients of CONNECTING
+                 - a reverse proxy that ends HTTPS (CONNECTING, The proxy)
+  Everything here runs as a normal user who may use Docker; only step 5 needs sudo.
+  1. Bring the code of ONE commit into a folder, for example /srv/apps/rental-service:    git archive COMMIT | tar -x -C /srv/apps/rental-service
+  2. cd /srv/apps/rental-service/deploy && ./up.sh prod
+       It makes .env (mode 600) with new database passwords, builds the image, and stops with the list of settings that are still missing. Nothing runs yet.
+  3. Write each setting; the value is asked on a hidden prompt, or read from a file or pipe:   ./set-env.sh NAME      ./set-env.sh NAME < file
+       See SETTINGS. The broker password:   ./set-env.sh --broker <a file that holds only this password>
+  4. ./up.sh       checks the settings, migrates the empty database, starts the app, and ends with {"status":"ready"}.
+  5. Nightly dump: put your user and folder into systemd/rental-service-backup.service, then   sudo cp systemd/rental-service-backup.* /etc/systemd/system/ && sudo systemctl daemon-reload && sudo systemctl enable --now rental-service-backup.timer
+       then once by hand:   ./backup.sh
+  6. Check:  docker compose -p rental-service ps   (db and app healthy)     ss -tln | grep 18400   (only the BIND_ADDR address)
+  Update in the setup stage: step 1 with the new commit, then ./up.sh.    Logs: docker compose -p rental-service logs -f app    Never "down -v": that deletes the data.
+
+RELEASES   (after the setup stage) deploy/release.sh <new tag> <old tag>, by hand or by a deploy agent. Needs IMAGE_REPO in .env and docker login to ghcr.io.
+  It pulls first, checks the settings with the new version, migrates, starts, and succeeds only when /readyz answers.
+  WAY BACK: release.sh <old tag> <new tag>. Migrations only add, so the version before runs on the newer schema. The database is not turned back.
+
+BACKUP AND RESTORE
+  backup.sh   -> ../backups/rental-<time>.pgdump, 7 days kept. The database is all there is: no files. Not in it: sessions (people sign in again) and .env (make new secrets).
+  restore.sh <dump> --yes    fills a new database, puts it in place of the old one, migrates it to this version, starts the app. A damaged dump changes nothing.
+                             The old database stays as "rental_before_restore" until the next restore. On an empty machine: START FROM NOTHING, then this.
+  After a restore of an OLD dump the engine catches up by itself: ledger and platform calls repeat under the same keys and are not charged twice.
+  Rentals made after the dump are unknown here but still run on their platform: compare the lists of the platforms by hand.
+
+SETTINGS   deploy/.env; every name with its default is in deploy/docker-compose.yml.   (!) = the app does not start without it outside development.
+  "Development" means ENV_NAME=dev AND a localhost PUBLIC_URL. Everywhere else the stub ledger, stub platforms, the stand-in login, plain http and admin
+  screens without a second factor are refused at the start.   node dist/check-config.js   says what is wrong, without values.
+  ENV_NAME (!)                  prod
+  BIND_ADDR                     10.0.0.21                                the server's internal address, where the proxy reaches it; unset: 127.0.0.1
+  SUBNET                        10.90.6.0/24                             the project's own Docker network; must not collide with a network the server already uses
+  DISPLAY_TZ                    UTC                                      time zone of the times on the pages, e.g. Europe/Berlin
+  PUBLIC_URL (!)                https://rentals.example.org              as people type it
+  OIDC_ISSUER (!)               https://one.example.org                  as people type it; must equal "iss" in the tokens
+  IDENTITY_URL (!)              http://10.0.0.20:18080                   where this server reaches Crispr One
+  OIDC_CLIENT_ID                rental-portal                            the client people sign in with. NOT rental-service, see CONNECTING
+  LEDGER_MODE (!)               http
+  LEDGER_URL (!)                http://10.0.0.20:18081
+  PORTAL_LINKS (!)              [["Crispr One","https://one.example.org/"],["Rentals","https://rentals.example.org/"]]      top bar; the first is Crispr One
+  BACKEND_HOSTING_MODE          off | http          BACKEND_HOSTING_URL            https://10.0.0.30:PORT
+  BACKEND_LINUX_INSTANCES_MODE  off | http          BACKEND_LINUX_INSTANCES_URL    https://10.0.0.31:PORT
+  BACKEND_GAME_LOBBIES_MODE     off | http          BACKEND_GAME_LOBBIES_URL       http://game-lobbies:8081
+                                off (the default) hides the plans of a platform that is not connected; rentals there cannot be started
+  APPS_DOMAIN                   sites.example.net                        (!) once hosting is on. A SEPARATE domain for student sites, same value as in hosting. Refused
+                                when it is the domain of this app, the login or a link of the top bar: a stranger's site could set cookies for them
+  CAMPUS_GIT_URL                https://git.example.org                  with PUSH_WEBHOOK_SECRET it switches push to deploy on. Both or neither
+  S3_ENDPOINT                   https://files.example.org                export downloads; an address the member's browser can reach.
+                                UNSET = EXPORTS OFF: no page offers one, and stopped rentals are deleted after 14 days without a last copy.
+                                Set it only when the platforms make exports too.
+  AMQP_DECLARE                  unset                                    true only on a laptop whose broker has no operator; refused outside development
+  STATIC_TEMPLATE_URL           https://git.example.org/templates/static-site       link in the form
+  RENTALS_PAUSED                false                                    true: no new rentals (the admin page has the same switch)
+  LEDGER_TOKEN_URL, BACKEND_TOKEN_URL    unset                           only if the token address is not the one Crispr One publishes
+  TOKEN_EXEMPT_ROLES            teacher                                  the same value as in Crispr One
+  MAX_ACTIVE_RENTALS_PER_USER 3, MAX_CPU_MILLICORES_PER_USER 4000, MAX_MEMORY_MIB_PER_USER 4096, MAX_STORAGE_GIB_PER_USER 40, GRACE_FRACTION 0.25, STOPPED_KEEP_DAYS 14, LOG_LEVEL info
+SECRETS (names)                 made by                                                      changed by
+  POSTGRES_PASSWORD, RENTAL_MIGRATE_PASSWORD, RENTAL_APP_PASSWORD, RENTAL_RO_PASSWORD
+                                up.sh, random                                                deploy/rotate-db.sh
+  AMQP_URL (!)                  the operator of the broker                                   make the broker password new, set-env.sh --broker <file>, up.sh
+  LEDGER_CLIENT_SECRET (!), BACKEND_CLIENT_SECRET (once a platform is on)
+                                Crispr One, service client "rental-service": the same secret in both    new secret there, set-env.sh for both, up.sh
+  PUSH_WEBHOOK_SECRET           the Git server                                               new one there, set-env.sh, up.sh
+  S3_ACCESS_KEY, S3_SECRET_KEY  the object storage: a key that may only read "exports"       new key there, set-env.sh, up.sh
+
+CONNECTING
+  Login, ledger  TWO clients with DIFFERENT names. (a) public client "rental-portal" for people: redirect <PUBLIC_URL>/auth/callback, post-logout <PUBLIC_URL>/.
+                 (b) service client "rental-service": ledger:hold ledger:spend ledger:read rental:backend.
+                 It must offer: OpenID Connect with ES256, "roles" and "acr" in the tokens, client credentials with a "resource", the ledger calls of src/ledger/client.ts.
+  A platform     BACKEND_<NAME>_MODE=http and _URL, BACKEND_CLIENT_SECRET; its certificate (PEM) into deploy/certs/backends-ca.pem. Certificate checking is never switched off.
+  Git server     (Forgejo) PUSH_WEBHOOK_URL=http://10.0.0.21:18400/hooks/campus-git there; the signature (X-Forgejo-Signature) is checked here. DEPLOY_URL=<PUBLIC_URL>/deploy.
+                 A member switches "Deploy on every push" on per rental. Built is exactly the pushed commit, at most 20 a day. .crispr.yml and "after tests" are not supported.
+  The broker     user "rental-service" may create nothing. It writes to crisper.events (only rental.lifecycle_changed) and reads rental-service.events (user.deleted,
+                 rental.state_changed) and rental-service.events.dlq. The operator of the broker makes the queues (test/broker.int.test.ts, makeQueues and rights, shows them exactly);
+                 the app checks that they are there and otherwise waits: 5 s, 10 s ... 60 s. No retry queue: a failed event is kept and tried again here, 10 times, 30 s apart.
+                 On a developer's own broker AMQP_DECLARE=true lets the app make them itself.
+  Staff app      GET /v1/moderation/summary with the person's own token.
+  The proxy      passes everything except /metrics, /hooks/ and /v1/moderation/. The app itself also answers 404 there when X-Forwarded-For is present.
+  Internet       none. (Members' browsers and the platforms load repositories, not this app.)
+
+WATCH        /healthz  /readyz (database, login server)  /metrics
+  Worth an alert: rental_periods{state="closing"} staying above 0 (ledger does not answer), rental_periods{state="written_off"} rising,
+  rental_usage_age_seconds > 1800 (a platform reports no usage; billing falls back to the clock), rental_abuse_reports_open > 0, outbox_oldest_age_seconds,
+  event_broker_connected 0 for more than 5 minutes.
+NEEDS        MEMORY: limits app 384 MB, database 512 MB, migration 256 MB for seconds.
+             At the limit: the app is killed and started again by Docker; every step is stored first and can be repeated, so nothing is lost or paid twice.
+             Disk full: the database stops writing, /readyz fails, rentals keep running on their platforms; it goes on when there is space again.
+
+WHAT IS STORED, AND FOR HOW LONG
+  rentals: user id, e-mail (for admins), plan, settings such as repository address and SSH public key. The settings go when the rental is deleted; the row stays for the books.
+  sessions: name, e-mail, roles, tokens; 8 hours. Usage 90 days. Events 90 days. Abuse reports and the audit log: no end date; they hold user ids, no names.
+  Values of environment variables are never stored. The log holds user ids, no names, addresses or IP addresses.
+  One person's data: closing the account at Crispr One sends user.deleted. All their rentals are deleted at the platforms without an export, e-mail and sessions removed,
+  their name taken off abuse reports. User ids remain in the audit log and the token records; without the account they lead to nobody.
+  By hand: the admin page, filter by user id, stop and delete.
+
+WHEN SOMETHING IS WRONG
+  "refusing to start outside development"   the list says which settings. Fix them with set-env.sh; do not set ENV_NAME=dev.
+  /admin?problems=1                          every rental that needs a look, with the reason. The staff app shows only their number.
+  "Waiting for the platform to answer"   the platform is down or refuses our token; tried every 30 s, given up after 15 minutes, nothing charged.
+  A stop that does not finish            same; billing has already ended. It is carried out as soon as the platform answers.
+  Usage never read (admin page)          the platform's /v1/usage fails or has no "until". Billing uses the clock meanwhile.
+  outbox_pending grows, event_broker_connected 0        broker unreachable, refuses us (AMQP_URL), or our queues are missing: the log
+                                         names the reason. The app comes back by itself. Events are kept and sent later.
+  Connected, but no events come          a binding is missing. The app cannot see that; look at the broker.
+  An event in rental-service.events.dlq  could not be handled 10 times; read it, fix, move it back.
+  An emergency                           /admin -> "Pause and stop everything running". Data is kept; members cannot restart until unlocked.

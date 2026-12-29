@@ -1,0 +1,10 @@
+[Unit]
+Description=Rentals: nightly database dump at 02:20
+
+[Timer]
+OnCalendar=*-*-* 02:20:00
+RandomizedDelaySec=300
+Persistent=true
+
+[Install]
+WantedBy=timers.target
