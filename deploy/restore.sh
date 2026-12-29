@@ -13,6 +13,7 @@ sql() { PSQL -qtA -c "$1" </dev/null; }
 sql 'DROP DATABASE IF EXISTS rental_new WITH (FORCE)'
 C exec -T db sh /docker-entrypoint-initdb.d/10-init.sh database rental_new </dev/null >/dev/null
 # The extension belongs to the superuser and is already there; everything else is made by, and belongs to, the migration role.
+# shellcheck disable=SC2016  # $r belongs to the shell in the container
 C exec -T db sh -c 'umask 077; cat > /tmp/d && pg_restore -l /tmp/d | grep -v " EXTENSION " > /tmp/l &&
   pg_restore -U postgres --exit-on-error --single-transaction --no-owner --role=rental_migrate -L /tmp/l -d rental_new /tmp/d; r=$?; rm -f /tmp/d /tmp/l; exit $r' < "$dump" \
   || { sql 'DROP DATABASE IF EXISTS rental_new WITH (FORCE)'; echo "restore: this dump cannot be read to its end. Nothing was changed" >&2; exit 1; }
