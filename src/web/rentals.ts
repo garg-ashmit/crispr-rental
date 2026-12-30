@@ -5,7 +5,7 @@ import { HttpProblem } from '../problem.js';
 import { EXPORT_DAYS } from '../rentals/exports.js';
 import type { PushDeploy } from '../rentals/push.js';
 import { KEEP_COPY, LIVE_STATES, type Rental, bookable } from '../rentals/service.js';
-import { SLEEP_NOTE, type PageDeps, type Viewer, back, body, bytes, checkCsrf, csrf, endpointsHtml, endpointsOf, helpers, notice, plural, reasonText, requireViewer, resources, send, span, status, user } from './common.js';
+import { SLEEP_NOTE, type PageDeps, type Viewer, back, body, bytes, checkCsrf, csrf, endpointsHtml, endpointsOf, helpers, notice, plural, reasonText, requireViewer, resources, send, siteOpensLater, span, status, user } from './common.js';
 import { esc } from './layout.js';
 
 const PERIOD_STATE: Record<string, string> = {
@@ -47,7 +47,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     if ((r.state === 'stopped' || r.state === 'failed') && r.delete_after) return `<span class="small">Data will be deleted ${when(r.delete_after)}</span>`;
     return `<span class="small muted">${when(r.deleted_at ?? r.created_at)}</span>`;
   };
-  const busy = (r: Rental) => r.state === 'requested' || r.state === 'provisioning' || !!r.stop_requested_at || (r.delete_requested && r.state !== 'deleted');
+  const busy = (r: Rental) => r.state === 'requested' || r.state === 'provisioning' || siteOpensLater(r) || !!r.stop_requested_at || (r.delete_requested && r.state !== 'deleted');
 
   app.get('/rentals', async (req, reply) => {
     const v = req.viewer;
@@ -116,7 +116,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
       <div class="row"><div style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:24px">
         <div class="card"><dl>
           <dt>Status</dt><dd>${esc(r.message ?? '')}</dd>
-          ${endpointsOf(r).length ? `<dt>Access</dt><dd>${endpointsHtml(r)}${r.backend === 'linux-instances' ? '<div class="small muted" style="margin-top:6px">The command offers only the key you name, so it also works for people with many keys. If yours is in another file, change its name in the command.</div>' : ''}</dd>` : ''}
+          ${endpointsHtml(r) ? `<dt>Access</dt><dd>${endpointsHtml(r)}${r.backend === 'linux-instances' ? '<div class="small muted" style="margin-top:6px">The command offers only the key you name, so it also works for people with many keys. If yours is in another file, change its name in the command.</div>' : ''}</dd>` : ''}
           ${r.backend === 'hosting' && r.state !== 'deleted' ? `<dt>Sleep</dt><dd>${SLEEP_NOTE}</dd>` : ''}
           ${r.state === 'deleted' ? '' : `<dt>Time</dt><dd>${time(r)}</dd>`}
           <dt>Resources</dt><dd>${esc(resources(r.resources))}</dd>

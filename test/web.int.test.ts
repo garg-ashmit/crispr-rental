@@ -141,6 +141,32 @@ suite('web', () => {
     expect((await s.get(`/rentals/${l.id}`)).body).toContain('ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -p ');
   });
 
+  it('shows the address of a site as a link only when somebody answers there', async () => {
+    const s = await signIn(STUDENT);
+    const r = await w.rent(STUDENT, 'static-site', SITE('early'));
+    const both = async () => [(await s.get(`/rentals/${r.id}`)).body, (await s.get('/rentals')).body];
+    const closed = async () => {
+      for (const b of await both()) {
+        expect(b).toContain('https://early.apps.example.org<div class="small muted">opens when it is ready</div>');
+        expect(b).not.toContain('href="https://early.apps.example.org');
+        expect(b).toContain('http-equiv="refresh"');
+      }
+    };
+    const open = async () => { for (const b of await both()) { expect(b).toContain('href="https://early.apps.example.org'); expect(b).not.toContain('opens when it is ready'); } };
+    await closed();
+    await w.drain();
+    expect((await w.get(r.id)).state).toBe('provisioning');
+    await closed();
+    w.jump(6); await w.drain();
+    await open();
+    await w.pool.query(`UPDATE rentals SET backend_state = 'pending' WHERE id = $1`, [r.id]); // it starts again while it is paid for
+    await closed();
+    await w.pool.query(`UPDATE rentals SET backend_state = 'running' WHERE id = $1`, [r.id]);
+    await open();
+    await w.rentals.stop(STUDENT, r.id);
+    for (const b of await both()) { expect(b).not.toContain('opens when it is ready'); expect(b).not.toContain('href="https://early.apps.example.org'); }
+  });
+
   it('speaks of exports only when they are on', async () => {
     const r = await w.up(STUDENT, 'linux-small', LINUX);
     const s = await signIn(STUDENT);

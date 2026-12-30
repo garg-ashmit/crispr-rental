@@ -93,9 +93,14 @@ export const notice = (req: FastifyRequest): string => {
 /** Rows of the first version hold a single object instead of the list. */
 export const endpointsOf = (r: Rental): Endpoint[] => (Array.isArray(r.endpoints) ? r.endpoints : [])
   .map((e: Endpoint) => (e.kind === 'ssh' ? { ...e, command: sshCommand(e.command, r.spec.ssh_public_key) } : e));
-export const endpointsHtml = (r: Rental): string => endpointsOf(r).map((e) => (
+/** A site nobody answers at yet: its first build, a start after a stop, or a restart. Hosting says "pending" for all of them. */
+export const siteOpensLater = (r: Rental): boolean => r.backend === 'hosting' && !r.stop_requested_at && !r.delete_requested
+  && (r.state === 'requested' || r.state === 'provisioning' || ((r.state === 'active' || r.state === 'expiring') && r.backend_state === 'pending'));
+export const endpointsHtml = (r: Rental): string => (siteOpensLater(r)
+  ? `${esc(endpointsOf(r).find((e) => e.kind === 'https')?.url ?? `https://${r.label}`)}<div class="small muted">opens when it is ready</div>`
+  : endpointsOf(r).map((e) => (
   e.kind === 'https' ? `<a href="${esc(e.url)}" rel="noopener noreferrer">${esc(e.url)}</a>`
-    : e.kind === 'ssh' ? `<code>${esc(e.command)}</code>` : `<code>${esc(e.host)}:${esc(e.port)}</code> (${esc(e.kind)})`)).join('<br>');
+    : e.kind === 'ssh' ? `<code>${esc(e.command)}</code>` : `<code>${esc(e.host)}:${esc(e.port)}</code> (${esc(e.kind)})`)).join('<br>'));
 
 export const resources = (r: Plan['resources']): string => {
   const db = Number(r.extra?.database_mib ?? 0);
