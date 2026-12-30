@@ -5,7 +5,7 @@ import { HttpProblem } from '../problem.js';
 import { EXPORT_DAYS } from '../rentals/exports.js';
 import type { PushDeploy } from '../rentals/push.js';
 import { KEEP_COPY, LIVE_STATES, type Rental, bookable } from '../rentals/service.js';
-import { type PageDeps, type Viewer, back, body, bytes, checkCsrf, csrf, endpointsHtml, endpointsOf, helpers, notice, plural, reasonText, requireViewer, resources, send, span, status, user } from './common.js';
+import { SLEEP_NOTE, type PageDeps, type Viewer, back, body, bytes, checkCsrf, csrf, endpointsHtml, endpointsOf, helpers, notice, plural, reasonText, requireViewer, resources, send, span, status, user } from './common.js';
 import { esc } from './layout.js';
 
 const PERIOD_STATE: Record<string, string> = {
@@ -116,7 +116,8 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
       <div class="row"><div style="flex:999 1 560px;min-width:0;display:flex;flex-direction:column;gap:24px">
         <div class="card"><dl>
           <dt>Status</dt><dd>${esc(r.message ?? '')}</dd>
-          ${endpointsOf(r).length ? `<dt>Access</dt><dd>${endpointsHtml(r)}</dd>` : ''}
+          ${endpointsOf(r).length ? `<dt>Access</dt><dd>${endpointsHtml(r)}${r.backend === 'linux-instances' ? '<div class="small muted" style="margin-top:6px">The command offers only the key you name, so it also works for people with many keys. If yours is in another file, change its name in the command.</div>' : ''}</dd>` : ''}
+          ${r.backend === 'hosting' && r.state !== 'deleted' ? `<dt>Sleep</dt><dd>${SLEEP_NOTE}</dd>` : ''}
           ${r.state === 'deleted' ? '' : `<dt>Time</dt><dd>${time(r)}</dd>`}
           <dt>Resources</dt><dd>${esc(resources(r.resources))}</dd>
           <dt>Price</dt><dd>${r.token_exempt ? 'Free (outside the token system)' : `${plural(r.price_per_period, 'token')} / ${esc(r.period)}`}</dd>

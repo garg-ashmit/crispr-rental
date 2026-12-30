@@ -39,10 +39,13 @@ export function registerAdmin(app: FastifyInstance, d: PageDeps): void {
       <div class="grid" style="grid-template-columns:repeat(auto-fit,minmax(150px,1fr))">${ALL_STATES.map((s) => `<div class="card" style="gap:8px;padding:16px"><div>${status(s)}</div><div class="big" style="font-size:32px">${esc(counts[s] ?? 0)}</div></div>`).join('')}</div>
       <section style="display:flex;flex-direction:column;gap:12px"><h2>Kill switches</h2><div class="table"><table><thead><tr><th>Platform</th><th>State</th><th>Switch</th></tr></thead><tbody>
         ${controls.map((c) => `<tr><td><b>${c.scope === '*' ? 'Everything' : esc(BACKEND_LABEL[c.scope])}</b><div class="small muted">${metering(c.scope)}</div></td>
-          <td>${c.paused ? `${status('stopped')}<div class="small muted">${esc(c.reason)}<br>${when(c.updated_at)} by ${esc(c.updated_by)}</div>` : 'Open'}</td>
+          <td>${c.paused ? `${status('stopped')}<div class="small muted">${esc(c.reason)}<br>${when(c.updated_at)} by ${esc(c.updated_by)}${c.allowed_subs.length ? `<br><b>${plural(c.allowed_subs.length, 'person', 'people')} may still rent</b>` : ''}</div>` : 'Open'}</td>
           <td><form method="post" action="/admin/controls" class="inline">${csrf(v)}<input type="hidden" name="scope" value="${esc(c.scope)}">
             ${c.paused ? '<button class="btn btn-ghost" name="do" value="open" type="submit">Open again</button>' : `${reason}<button class="btn btn-ghost" name="do" value="pause" type="submit">Pause new rentals</button>`}
-            </form>${c.paused ? '' : `<details class="danger"><summary>Pause and stop everything running</summary><form method="post" action="/admin/controls" class="inline">${csrf(v)}<input type="hidden" name="scope" value="${esc(c.scope)}">${reason}
+            </form>${c.paused ? `<details><summary>Who may rent anyway (${c.allowed_subs.length})</summary><form method="post" action="/admin/controls/allow" class="tools">${csrf(v)}<input type="hidden" name="scope" value="${esc(c.scope)}">
+              <label>User ids, one per line<textarea name="subs" spellcheck="false" autocomplete="off">${esc(c.allowed_subs.join('\n'))}</textarea></label>
+              <span class="small muted">For example to test alone. Yours is <code>${esc(v.sub)}</code>. ${c.scope === '*' ? 'A platform that is paused by itself needs its own list.' : 'If "Everything" is paused too, they must also be on that list.'} The list is emptied when you open it again.</span>
+              <button class="btn btn-ghost" type="submit" style="align-self:flex-start">Save the list</button></form></details>` : `<details class="danger"><summary>Pause and stop everything running</summary><form method="post" action="/admin/controls" class="inline">${csrf(v)}<input type="hidden" name="scope" value="${esc(c.scope)}">${reason}
               <button class="btn btn-danger" name="do" value="stop" type="submit">Stop all now</button></form></details>`}</td></tr>`).join('')}
         </tbody></table></div><p class="muted small" style="margin:0">Stopping keeps the data. Members cannot start a rental again that an admin stopped, until it is unlocked.</p></section>
       <form method="get" action="/admin" class="inline card" style="flex-direction:row">
@@ -128,6 +131,7 @@ export function registerAdmin(app: FastifyInstance, d: PageDeps): void {
     await admin.control(user(v), String(b.scope), b.do !== 'open', said(b), b.do === 'stop');
     return `/admin?notice=${b.do === 'stop' ? 'admin_stopping' : 'admin_done'}`;
   });
+  act('/admin/controls/allow', async (v, b) => { await admin.allowWhilePaused(user(v), String(b.scope), String(b.subs ?? '')); return '/admin?notice=admin_done'; });
   act('/admin/reports/:id', async (v, b, id) => {
     if (!['stop', 'resolve', 'dismiss'].includes(String(b.do))) throw new HttpProblem(400, 'invalid_request', 'Unknown action');
     await admin.handleReport(user(v), id, { dismiss: b.do === 'dismiss', stop: b.do === 'stop', note: String(b.note ?? '') });

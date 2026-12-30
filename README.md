@@ -26,7 +26,7 @@ The demo has a stand-in login, simulated tokens and simulated platforms. Choose 
 - **Nothing is paid twice.** Every step is written to the database before it is carried out and has its own key, so it can be repeated after a crash. The ledger, a platform or the message broker may be down; the work goes on when they are back.
 - **A lost machine is never replaced by an empty one.** If a platform no longer has it, the member and the admins are told.
 - **Limits per member** for running rentals, CPU, memory and storage.
-- **Admins** can stop one rental, one member, one platform or everything, also while a platform is down. That needs a second factor, and every step is in a log.
+- **Admins** can stop one rental, one member, one platform or everything, also while a platform is down, and name people who may test a paused platform. That needs a second factor, and every step is in a log.
 - **Push to deploy:** a signed message from a Forgejo server builds exactly the pushed commit.
 - **Strict outside development.** The app refuses to start at a real address with a stand-in login, simulated tokens, plain HTTP, or a domain for student sites that is also its own.
 
@@ -40,6 +40,7 @@ A platform is a separate program that answers these calls with JSON. The core se
 | `GET /v1/rentals/{id}` | `{"state", "endpoints", "message"}`, state `pending`, `running`, `suspended`, `failed` or `deleted` |
 | `POST /v1/rentals/{id}/suspend`, `.../resume` | Stop and keep the data, start again |
 | `DELETE /v1/rentals/{id}` | Delete it with its data |
+| `GET /v1/images` | Only for Linux machines, may be missing: `{"items": [{"id", "name", "note"}]}`, the systems the form offers |
 | `GET /v1/usage?since=...` | `{"until", "items": [{"rental_id", "seconds_running", ...}]}`, what the bill is made from |
 
 Some platforms offer more (logs, builds, restart, exports). [`src/backends/types.ts`](src/backends/types.ts) has all operations, [`src/backends/stub.ts`](src/backends/stub.ts) is a simulated platform.

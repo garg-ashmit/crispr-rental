@@ -30,20 +30,21 @@ BUILD=(nice -n 19); command -v ionice >/dev/null && BUILD+=(ionice -c3)
 "${BUILD[@]}" $COMPOSE -p "$P" -f docker-compose.yml build migrate
 C run --rm --no-deps -T app node dist/check-config.js || { echo "$P: nothing was changed. Set what is missing with ./deploy/set-env.sh NAME and run this again" >&2; exit 1; }
 
-# podman-compose keeps existing containers although the image is new; docker compose replaces them by itself.
-# The app first: podman does not remove a container that another one depends on.
-if [ "$ENGINE" = podman ]; then for c in app migrate db; do podman rm -f --ignore "${P}_${c}_1" >/dev/null; done; fi
+# podman-compose keeps existing containers although the image is new. The app first: podman does not remove a container that another one depends on.
+# docker compose replaces the app by itself, but can keep the finished migrate container of the last run; "rm" only takes away what is not running.
+if [ "$ENGINE" = podman ]; then for c in app migrate db; do podman rm -f --ignore "${P}_${c}_1" >/dev/null; done; else C rm -f migrate >/dev/null; fi
 C up -d db migrate app
 
-fail() { echo "$P: $1; stopping the project. Logs: $COMPOSE -p $P logs app" >&2; C stop >/dev/null 2>&1 || true; exit 1; }
-# New code must never run on an old schema: both containers have to use the image that was just built.
+# New code must never run on an old schema: both containers have to use the image that was just built. If not, a person has to look; the app is
+# left as it is, because stopping one that works would only make it worse.
 repo=$(val IMAGE_REPO); tag=$(val IMAGE_TAG)
 want=$($ENGINE image inspect -f '{{.Id}}' "${repo:-localhost/rental-service}:${tag:-local}")
 for c in migrate app; do
   id=$($ENGINE ps -aq --filter "name=${P}[-_]$c" | head -1)
   have=$($ENGINE inspect -f '{{.Image}}' "$id")
-  [ "${have#sha256:}" = "${want#sha256:}" ] || fail "the $c container does not use the new image"
+  [ "${have#sha256:}" = "${want#sha256:}" ] || { echo "$P: the $c container does not use the new image. Nothing was stopped. Look at: $COMPOSE -p $P ps -a" >&2; exit 1; }
 done
+fail() { echo "$P: $1; stopping the project. Logs: $COMPOSE -p $P logs app" >&2; C stop >/dev/null 2>&1 || true; exit 1; }
 for i in $(seq 1 45); do
   if curl -fsS "$(url /healthz)" >/dev/null 2>&1; then break; fi
   [ "$i" = 45 ] && fail "app did not become healthy"

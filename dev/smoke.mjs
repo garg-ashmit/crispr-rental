@@ -46,7 +46,7 @@ async function main() {
   const key = `ssh-ed25519 ${Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 9)]).toString('base64')}`;
   await student.post('/plans/linux-small/rent', { request_id: linux, image: 'debian-12', ssh_public_key: key, periods: '2' });
   for (let i = 0; i < 20 && !(await student.page(`/rentals/${linux}`)).includes('class="st st-active"'); i++) await sleep(1000);
-  check((await student.page('/rentals')).includes('ssh -p'), 'a Linux machine shows its ssh command');
+  check((await student.page('/rentals')).includes('IdentitiesOnly=yes -p'), 'a Linux machine shows its ssh command');
   await student.post(`/rentals/${id}/stop`);
   page = await student.page(`/rentals/${id}`);
   check(page.includes('You stopped it') && page.includes('Charged'), 'stopping charges the used part');

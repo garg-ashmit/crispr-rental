@@ -64,7 +64,7 @@ SETTINGS   deploy/.env; every name with its default is in deploy/docker-compose.
                                 Set it only when the platforms make exports too.
   AMQP_DECLARE                  unset                                    true only on a laptop whose broker has no operator; refused outside development
   STATIC_TEMPLATE_URL           https://git.example.org/templates/static-site       link in the form
-  RENTALS_PAUSED                false                                    true: no new rentals (the admin page has the same switch)
+  RENTALS_PAUSED                false                                    true: no new rentals for anybody, without exceptions (the admin page has the same switch, with a list of people who may rent anyway)
   LEDGER_TOKEN_URL, BACKEND_TOKEN_URL    unset                           only if the token address is not the one Crispr One publishes
   TOKEN_EXEMPT_ROLES            teacher                                  the same value as in Crispr One
   MAX_ACTIVE_RENTALS_PER_USER 3, MAX_CPU_MILLICORES_PER_USER 4000, MAX_MEMORY_MIB_PER_USER 4096, MAX_STORAGE_GIB_PER_USER 40, GRACE_FRACTION 0.25, STOPPED_KEEP_DAYS 14, LOG_LEVEL info
@@ -118,4 +118,7 @@ WHEN SOMETHING IS WRONG
                                          names the reason. The app comes back by itself. Events are kept and sent later.
   Connected, but no events come          a binding is missing. The app cannot see that; look at the broker.
   An event in rental-service.events.dlq  could not be handled 10 times; read it, fix, move it back.
+  Testing a platform alone               /admin -> "Pause new rentals", then "Who may rent anyway" and the user ids. The list is emptied when it is opened again.
+  "does not use the new image" (up.sh)    nothing was stopped. Compare: docker compose -p rental-service ps -a. Usually: docker compose -p rental-service rm -f migrate, then up.sh again.
+  A system is missing in the form        only the Linux platform decides (its GET /v1/images); read again every minute, no release needed here.
   An emergency                           /admin -> "Pause and stop everything running". Data is kept; members cannot restart until unlocked.

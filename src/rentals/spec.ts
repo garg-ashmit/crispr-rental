@@ -1,4 +1,4 @@
-import type { Game } from '../backends/types.js';
+import type { Game, Image } from '../backends/types.js';
 import { HttpProblem } from '../problem.js';
 import { parseSshKey } from './sshkey.js';
 
@@ -6,7 +6,9 @@ import { parseSshKey } from './sshkey.js';
  * Student input -> the backend-specific "spec". Checked here AND again by each backend (defence in depth).
  * Nothing in the spec is ever executed by this service.
  */
-export const LINUX_IMAGES = ['ubuntu-24.04', 'debian-12'] as const;
+
+/** Until linux-instances has told us its systems, and for versions of it that have no such list. */
+export const FALLBACK_IMAGES: Image[] = [{ id: 'ubuntu-24.04', name: 'Ubuntu 24.04', note: '' }, { id: 'debian-12', name: 'Debian 12', note: '' }];
 
 const APP = /^[a-z][a-z0-9-]{1,30}[a-z0-9]$/;
 const RESERVED_APPS = new Set(['www', 'api', 'admin', 'auth', 'login', 'mail', 'git', 'crispr', 'crisper', 'status', 'traefik', 'dashboard', 'registry']);
@@ -26,6 +28,7 @@ export function parseSource(input: Record<string, unknown>): { git_url: string; 
   const url = str(input.git_url);
   if (!url) throw bad('The Git repository address is required. A plain website is a repository too: an index.html is enough.');
   if (url.length > 500 || !GIT_URL.test(url)) throw bad('The Git repository must be a public https address without a user name or password.');
+  if (![undefined, ':443'].includes(GIT_URL.exec(url)![1])) throw bad('The Git repository must be on the normal https port (443). Our builds cannot reach other ports.');
   const ref = str(input.git_ref);
   if (ref && (!GIT_REF.test(ref) || ref.includes('..'))) throw bad('That is not a valid branch, tag or commit.');
   const dir = str(input.root_dir).replace(/\/+$/, '');
@@ -33,7 +36,8 @@ export function parseSource(input: Record<string, unknown>): { git_url: string; 
   return { git_url: url, ...(ref ? { git_ref: ref } : {}), ...(dir ? { root_dir: dir } : {}) };
 }
 
-export function buildSpec(backend: string, input: Record<string, unknown>, games: Game[] = [], appsDomain = 'apps.example.test'): { spec: Record<string, unknown>; label: string; claim?: string } {
+/** `offer`: what the platform has at the moment. */
+export function buildSpec(backend: string, input: Record<string, unknown>, offer: { games?: Game[]; images?: Image[] } = {}, appsDomain = 'apps.example.test'): { spec: Record<string, unknown>; label: string; claim?: string } {
   if (backend === 'hosting') {
     const app = str(input.app).toLowerCase();
     if (!APP.test(app) || app.includes('--')) throw bad('The site name must be 3 to 32 lowercase letters, digits or single hyphens, starting with a letter.');
@@ -41,13 +45,15 @@ export function buildSpec(backend: string, input: Record<string, unknown>, games
     return { spec: { app, ...parseSource(input), port: 8080 }, label: `${app}.${appsDomain}`, claim: app };
   }
   if (backend === 'linux-instances') {
-    const image = str(input.image);
-    if (!(LINUX_IMAGES as readonly string[]).includes(image)) throw bad(`Pick an image: ${LINUX_IMAGES.join(', ')}.`);
+    const images = offer.images ?? FALLBACK_IMAGES;
+    const image = images.find((i) => i.id === str(input.image));
+    if (!image) throw bad(images.length ? `Pick a system: ${images.map((i) => i.name).join(', ')}.` : 'No system can be chosen at the moment. Please try again later.');
     const key = parseSshKey(str(input.ssh_public_key));
     if ('error' in key) throw bad(key.error);
-    return { spec: { image, ssh_public_key: key.key }, label: image };
+    return { spec: { image: image.id, ssh_public_key: key.key }, label: image.name };
   }
   if (backend === 'game-lobbies') {
+    const games = offer.games ?? [];
     const game = games.find((g) => g.id === str(input.game));
     if (!game) throw bad(`Pick a game: ${games.map((g) => g.name).join(', ')}.`);
     const name = str(input.name);

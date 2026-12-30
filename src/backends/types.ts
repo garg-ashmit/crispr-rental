@@ -66,6 +66,13 @@ export interface Game {
   name: string;
 }
 
+/** An operating system of linux-instances. */
+export interface Image {
+  id: string;
+  name: string;
+  note: string;
+}
+
 export interface EnvPatch {
   set: Record<string, string>;
   unset: string[];
@@ -98,6 +105,8 @@ export interface Backend {
   buildLog(rentalId: string, buildId: string): Promise<string>;
   /** game-lobbies: what the rental form may offer. */
   games(): Promise<Game[]>;
+  /** linux-instances: the systems it really has, in display order. */
+  images(): Promise<Image[]>;
 }
 
 /** What each backend offers beyond the common lifecycle; the portal shows only these. */

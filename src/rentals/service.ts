@@ -1,6 +1,6 @@
 import { Counter, Gauge, type Registry } from 'prom-client';
 import type pg from 'pg';
-import { type Backend, BackendError, type BuildInfo, FEATURES, type Game } from '../backends/types.js';
+import { type Backend, BackendError, type BuildInfo, FEATURES, type Game, type Image } from '../backends/types.js';
 import type { BackendName } from '../config.js';
 import { type Db, tx } from '../db.js';
 import { type Ledger, LedgerError } from '../ledger/client.js';
@@ -13,7 +13,7 @@ import { Exports } from './exports.js';
 import { Lifecycle } from './lifecycle.js';
 import { Metering } from './metering.js';
 import { PushDeploys } from './push.js';
-import { buildSpec, parseEnvLines, parseSource } from './spec.js';
+import { FALLBACK_IMAGES, buildSpec, parseEnvLines, parseSource } from './spec.js';
 import {
   type BillingPeriod, type Core, type Log, type Plan, type Rental, type Settings, type StopRequest, type User,
   ALL_STATES, LIVE_STATES, RENTAL_SELECT, UUID, audit, bookable, lockRental, updateRental,
@@ -105,16 +105,32 @@ export class Rentals {
     return p;
   }
 
-  private gameList: { at: number; games: Game[] } | undefined;
-  /** The games of the platform, asked for at most every 5 minutes. The last answer still serves while it is down. */
-  async games(): Promise<Game[]> {
-    if (this.gameList && Date.now() - this.gameList.at < 300_000) return this.gameList.games;
+  private lists = new Map<string, { until: number; items: unknown[] | undefined }>();
+  /** What a platform offers, asked for at most every `keepMs`. While it is silent the last answer serves, and it is asked again only every 30 seconds. */
+  private async offered<T>(what: string, keepMs: number, ask: () => Promise<T[]>): Promise<T[] | undefined> {
+    const had = this.lists.get(what) as { until: number; items: T[] | undefined } | undefined;
+    if (had && Date.now() < had.until) return had.items;
+    let next: { until: number; items: T[] | undefined };
     try {
-      this.gameList = { at: Date.now(), games: await this.k.backends['game-lobbies'].games() };
+      next = { items: await ask(), until: Date.now() + keepMs };
     } catch (e) {
-      this.k.log.warn({ err: (e as Error).message }, 'list of games not available');
+      this.k.log.warn({ err: (e as Error).message }, `list of ${what} not available`);
+      next = { items: had?.items, until: Date.now() + 30_000 };
     }
-    return this.gameList?.games ?? [];
+    this.lists.set(what, next);
+    return next.items;
+  }
+
+  async games(): Promise<Game[]> {
+    return (await this.offered('games', 300_000, () => this.k.backends['game-lobbies'].games())) ?? [];
+  }
+
+  /** A version of linux-instances without the list (404) has exactly the two systems of the first one. */
+  async images(): Promise<Image[]> {
+    return (await this.offered('systems', 60_000, () => this.k.backends['linux-instances'].images().catch((e: unknown) => {
+      if (e instanceof BackendError && e.status === 404) return FALLBACK_IMAGES;
+      throw e;
+    }))) ?? FALLBACK_IMAGES;
   }
 
   async balance(u: User): Promise<number | undefined> {
@@ -179,7 +195,7 @@ export class Rentals {
   private async mayStart(c: pg.PoolClient, sub: string, want: { backend: BackendName; resources: Plan['resources']; fresh: boolean }): Promise<void> {
     const { s, now } = this.k;
     if (this.k.backends[want.backend].mode === 'off') throw new HttpProblem(503, 'not_connected', 'Not available at the moment', 'This kind of rental is not available right now. Your data is kept.');
-    const ctl = (await c.query<{ reason: string }>('SELECT reason FROM controls WHERE paused AND scope = ANY($1)', [['*', want.backend]])).rows[0];
+    const ctl = (await c.query<{ reason: string }>('SELECT reason FROM controls WHERE paused AND scope = ANY($1) AND NOT $2 = ANY(allowed_subs)', [['*', want.backend], sub])).rows[0];
     if (s.rentalsPaused || ctl) throw new HttpProblem(503, 'rentals_paused', 'Rentals are paused', ctl?.reason || 'The club paused new rentals for now.');
     const t = (await c.query<{ live: number; recent: number; cpu: number; mem: number; disk: number }>(
       `SELECT count(*) FILTER (WHERE r.state = ANY($2))::int AS live, count(*) FILTER (WHERE r.created_at > $3)::int AS recent,
@@ -220,7 +236,8 @@ export class Rentals {
       return { rental: before, envLost: false };
     }
     const plan = await this.plan(planSlug);
-    const { spec, label, claim } = buildSpec(plan.backend, input, plan.backend === 'game-lobbies' ? await this.games() : [], this.k.s.appsDomain);
+    const { spec, label, claim } = buildSpec(plan.backend, input, 
+      plan.backend === 'game-lobbies' ? { games: await this.games() } : plan.backend === 'linux-instances' ? { images: await this.images() } : {}, this.k.s.appsDomain);
     const env = FEATURES[plan.backend]!.env ? parseEnvLines(input.env) : {};
     const periods = this.count(input.periods, bookable({ ...plan, periods_planned: 0, periods_used: 0, run_first_period: 0 }), plan.period);
 
@@ -454,6 +471,7 @@ export class Rentals {
     await this.k.pool.query('UPDATE rentals SET owner_email = NULL WHERE owner_sub = $1 AND owner_email IS NOT NULL', [sub]);
     await this.k.pool.query('UPDATE abuse_reports SET reporter_sub = NULL, updated_at = $2 WHERE reporter_sub = $1', [sub, this.k.now()]);
     await this.k.pool.query('DELETE FROM sessions WHERE sub = $1', [sub]);
+    await this.k.pool.query('UPDATE controls SET allowed_subs = array_remove(allowed_subs, $1) WHERE $1 = ANY(allowed_subs)', [sub]);
     await audit(this.k, this.k.pool, 'system', 'account_closed', null, { owner_sub: sub, rentals: rows.length });
     return rows.length;
   }

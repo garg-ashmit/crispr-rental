@@ -117,6 +117,10 @@ for (const sig of ['SIGTERM', 'SIGINT'] as const) {
     if (stopping) return;
     stopping = true;
     app.log.info(`${sig} received, shutting down`);
+    // Docker kills after 20 seconds. Everything half done is in the database and is taken up again at the next start.
+    setTimeout(() => { app.log.warn('something did not end in time, leaving'); process.exit(1); }, 15_000).unref();
+    // close() waits for requests, and also for connections on which nothing was ever asked (a proxy keeps such ones ready). Those would never end.
+    setTimeout(() => app.server.closeAllConnections(), 3000).unref();
     (async () => {
       await app.close();
       await Promise.all([...loops.map((l) => l.stop()), relay?.stop(), consumer?.stop()]);

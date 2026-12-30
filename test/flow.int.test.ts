@@ -504,6 +504,37 @@ suite('rental core', () => {
       expect((await w.rent(STUDENT, 'static-site', SITE('new-one'))).state).toBe('requested');
     });
 
+    it('lets people on the list rent while it is paused for all others', async () => {
+      const { admin } = w.rentals;
+      await expect(admin.allowWhilePaused(ADMIN, 'linux-instances', STUDENT.sub)).rejects.toMatchObject({ code: 'not_paused' });
+      await admin.control(ADMIN, 'linux-instances', true, 'being tested');
+      await expect(admin.allowWhilePaused(ADMIN, 'linux-instances', 'aarav@example.test')).rejects.toMatchObject({ status: 400 });
+      await expect(admin.allowWhilePaused(ADMIN, 'nothing', STUDENT.sub)).rejects.toMatchObject({ status: 400 });
+      await admin.allowWhilePaused(ADMIN, 'linux-instances', ` ${STUDENT.sub.toUpperCase()}\r\n${STUDENT.sub}, ${TEACHER.sub}`);
+      const r = await w.up(STUDENT, 'linux-small', LINUX);
+      await w.rentals.stop(STUDENT, r.id);
+      await w.rentals.resume(STUDENT, r.id, 1);
+      await expect(w.rent(OTHER, 'linux-small', LINUX)).rejects.toMatchObject({ code: 'rentals_paused' });
+      // Every pause has its own list, and the setting of the server has none.
+      await admin.control(ADMIN, '*', true, 'power cut');
+      await expect(w.rent(STUDENT, 'linux-small', LINUX)).rejects.toMatchObject({ code: 'rentals_paused', detail: 'power cut' });
+      await admin.control(ADMIN, '*', false, '');
+      w.build({ rentalsPaused: true });
+      await expect(w.rent(STUDENT, 'linux-small', LINUX)).rejects.toMatchObject({ code: 'rentals_paused' });
+      w.build();
+      await w.rentals.admin.allowWhilePaused(ADMIN, 'linux-instances', STUDENT.sub);
+      expect((await w.rentals.admin.auditLog()).filter((a) => a.action === 'pause_allow').map((a) => a.detail)).toEqual([
+        { scope: 'linux-instances', added: [], removed: [TEACHER.sub] }, { scope: 'linux-instances', added: [STUDENT.sub, TEACHER.sub], removed: [] }]);
+      await w.rentals.forgetUser(STUDENT.sub);
+      const list = async () => (await w.rentals.admin.controls()).find((c) => c.scope === 'linux-instances')!.allowed_subs;
+      expect(await list()).toEqual([]);
+      // Opened and paused again: nobody is left on it.
+      await w.rentals.admin.allowWhilePaused(ADMIN, 'linux-instances', OTHER.sub);
+      await w.rentals.admin.control(ADMIN, 'linux-instances', false, '');
+      await w.rentals.admin.control(ADMIN, 'linux-instances', true, 'again');
+      expect(await list()).toEqual([]);
+    });
+
     it('stops everything of one member', async () => {
       const a = await w.up(STUDENT, 'linux-small', LINUX);
       const o = await w.up(OTHER, 'linux-small', LINUX);

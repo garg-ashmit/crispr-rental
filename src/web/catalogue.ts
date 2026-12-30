@@ -2,10 +2,9 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance } from 'fastify';
 import { FEATURES } from '../backends/types.js';
 import { ABUSE_CATEGORIES } from '../rentals/admin.js';
-import type { Game } from '../backends/types.js';
+import type { Game, Image } from '../backends/types.js';
 import { KEEP_COPY } from '../rentals/service.js';
-import { LINUX_IMAGES } from '../rentals/spec.js';
-import { BACKEND_LABEL, type PageDeps, back, body, checkCsrf, csrf, helpers, notice, plural, price, resources, send, user } from './common.js';
+import { BACKEND_LABEL, SLEEP_NOTE, type PageDeps, back, body, checkCsrf, csrf, helpers, notice, plural, price, resources, send, user } from './common.js';
 import { esc } from './layout.js';
 
 export function registerCatalogue(app: FastifyInstance, d: PageDeps): void {
@@ -19,7 +18,7 @@ export function registerCatalogue(app: FastifyInstance, d: PageDeps): void {
       title: 'Plans', viewer: req.viewer, active: 'catalogue', body: `
       <div style="display:flex;flex-direction:column;gap:8px"><h1>Rent what you need</h1>
       <p class="lead">Websites, Linux machines and game rooms, paid with your Crispr One tokens. Stop any time and pay only for the time you used.</p></div>
-      ${notice(req)}${paused.map((c) => `<div class="notice err">${c.scope === '*' ? 'New rentals' : esc(BACKEND_LABEL[c.scope])} paused: ${esc(c.reason)}</div>`).join('')}${stubBanner()}
+      ${notice(req)}${paused.map((c) => `<div class="notice err">${c.scope === '*' ? 'New rentals' : esc(BACKEND_LABEL[c.scope])} paused: ${esc(c.reason)}${req.viewer && c.allowed_subs.includes(req.viewer.sub) ? ' <b>You are on the list of people who may rent anyway.</b>' : ''}</div>`).join('')}${stubBanner()}
       <div class="row"><div style="flex:999 1 600px;min-width:0;display:flex;flex-direction:column;gap:32px">
       ${groups.length ? '' : '<div class="card">Nothing can be rented yet. The first plans open soon.</div>'}
       ${groups.map(([b, ps]) => `<section style="display:flex;flex-direction:column;gap:16px"><h2>${esc(BACKEND_LABEL[b])}</h2><div class="grid">
@@ -45,7 +44,7 @@ export function registerCatalogue(app: FastifyInstance, d: PageDeps): void {
     });
   });
 
-  const fields = (backend: string, games: Game[], git = ''): string => {
+  const fields = (backend: string, offer: { games: Game[]; images: Image[] }, git = ''): string => {
     const hint = (t: string) => `<span class="small muted" style="font-weight:400">${t}</span>`;
     if (backend === 'hosting') {
       return `<label>Site name<input name="app" required minlength="3" maxlength="32" pattern="[a-z][a-z0-9\\-]*[a-z0-9]" placeholder="my-portfolio" autocomplete="off">${hint(`Your site will be at <code>&lt;name&gt;.${esc(d.rentals.k.s.appsDomain)}</code>.`)}</label>
@@ -55,15 +54,18 @@ export function registerCatalogue(app: FastifyInstance, d: PageDeps): void {
         <details><summary>What your app must do</summary><ul class="small muted" style="padding-left:20px">
           <li>Listen on <code>0.0.0.0</code> and on the port in the <code>PORT</code> variable.</li>
           <li>Write only to <code>/data</code> (kept) and <code>/tmp</code> (lost at a restart). SQLite files and uploads belong in <code>/data</code>.</li>
+          <li>Reach the internet only on ports 80 and 443. A database elsewhere on another port does not work; choose a plan with a database.</li>
           <li>Variables exist when the app runs, not while it is built. <code>VITE_...</code> and <code>NEXT_PUBLIC_...</code> values belong in <code>.env.production</code> in the repository; every visitor can see them anyway.</li>
           <li>Database migrations do not run by themselves. A <code>Procfile</code> can do it: <code>web: python manage.py migrate &amp;&amp; gunicorn mysite.wsgi --bind 0.0.0.0:$PORT</code></li></ul></details>
-        ${FEATURES[backend]!.env ? `<label>Environment variables (optional)<textarea name="env" placeholder="API_KEY=...&#10;GREETING=hello" autocomplete="off" spellcheck="false"></textarea>${hint('One <code>NAME=value</code> per line. We pass the values on and keep only the names.')}</label>` : ''}`;
+        ${FEATURES[backend]!.env ? `<label>Environment variables (optional)<textarea name="env" placeholder="API_KEY=...&#10;GREETING=hello" autocomplete="off" spellcheck="false"></textarea>${hint('One <code>NAME=value</code> per line. We pass the values on and keep only the names.')}</label>` : ''}
+        <p class="small muted" style="margin:0">${SLEEP_NOTE}</p>`;
     }
     if (backend === 'linux-instances') {
-      return `<label>Image<select name="image">${LINUX_IMAGES.map((i) => `<option>${esc(i)}</option>`).join('')}</select></label>
+      return `<fieldset><legend>System</legend>${offer.images.map((i, n) => `<label class="check"><input type="radio" name="image" required value="${esc(i.id)}"${n ? '' : ' checked'}><span><b>${esc(i.name)}</b>${i.note ? `<br>${hint(esc(i.note))}` : ''}</span></label>`).join('')
+        || '<span class="small muted">No system can be chosen at the moment. Please try again later.</span>'}</fieldset>
         <label>SSH public key<textarea name="ssh_public_key" required placeholder="ssh-ed25519 AAAA... you@laptop" spellcheck="false"></textarea>${hint('The contents of <code>~/.ssh/id_ed25519.pub</code>, never the private key. No key yet? Run <code>ssh-keygen -t ed25519</code>. The key cannot be changed later.')}</label>`;
     }
-    return `<label>Game<select name="game">${games.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
+    return `<label>Game<select name="game">${offer.games.map((g) => `<option value="${esc(g.id)}">${esc(g.name)}</option>`).join('')}</select></label>
       <label>Room name<input name="name" required minlength="2" maxlength="32" placeholder="Friday night"></label>`;
   };
 
@@ -77,7 +79,7 @@ export function registerCatalogue(app: FastifyInstance, d: PageDeps): void {
     const choices = [...new Set([...Array.from({ length: Math.min(max, 12) }, (_, i) => i + 1), 24, 30, 48, 72, 168, max])].filter((n) => n <= max).sort((a, b) => a - b);
     const form = v
       ? `<form method="post" action="/plans/${esc(p.slug)}/rent" class="card" style="gap:16px" autocomplete="off">
-          ${csrf(v)}<input type="hidden" name="request_id" value="${randomUUID()}">${fields(p.backend, p.backend === 'game-lobbies' ? await d.rentals.games() : [], git)}
+          ${csrf(v)}<input type="hidden" name="request_id" value="${randomUUID()}">${fields(p.backend, { games: p.backend === 'game-lobbies' ? await d.rentals.games() : [], images: p.backend === 'linux-instances' ? await d.rentals.images() : [] }, git)}
           <label>How long<select name="periods">${choices.map((n) => `<option value="${n}">${plural(n, p.period)}${exempt ? '' : ` · about ${plural(n * p.display_tokens_per_period, 'token')} in total`}</option>`).join('')}</select>
           <span class="small muted" style="font-weight:400">You can extend it or stop it early at any time.</span></label>
           <div style="display:flex;flex-wrap:wrap;gap:12px;align-items:center"><button class="btn btn-primary" type="submit">Rent ${esc(p.name)}</button>

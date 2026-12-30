@@ -37,6 +37,7 @@ suite('upgrade from the first version', () => {
     expect((await get(half)).state).toBe('failed');
     expect((await db.query('SELECT state FROM ledger_stub.holds')).rows[0].state).toBe('released');
     expect((await db.query('SELECT state, ends_at FROM billing_periods WHERE rental_id = $1', [live])).rows[0]).toEqual({ state: 'settled', ends_at: new Date('2027-02-01T00:00:00Z') });
+    expect((await db.query(`SELECT description FROM plans WHERE slug = 'linux-small'`)).rows[0].description).toMatch(/^Your own Linux machine, reached over SSH. You choose the system. 1 CPU/);
     await db.end();
     migrate('down');
     migrate('up');

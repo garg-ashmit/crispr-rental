@@ -37,3 +37,19 @@ export function parseSshKey(raw: string): { key: string } | { error: string } {
   if (!KEY_FIELDS[type]!(rest)) return { error: type === 'ssh-rsa' ? 'RSA keys need at least 3072 bits. An ed25519 key is better: ssh-keygen -t ed25519' : 'That key is damaged. Copy the whole line again.' };
   return { key: `${type} ${b64}` };
 }
+
+const WHO = '[a-z_][a-z0-9_-]{0,31}@[A-Za-z0-9.-]{1,253}';
+const COMMAND = new RegExp(`^ssh(?: -p (\\d{1,5}))?(?: -J (${WHO})(?::(\\d{1,5}))?)? (${WHO})$`);
+const KEY_FILE: Record<string, string> = { 'ssh-rsa': 'id_rsa', 'ecdsa-sha2-nistp256': 'id_ecdsa' };
+
+/**
+ * The platform's command, offering one key only. ssh tries every key of the agent first, and a server hangs up after a few wrong ones ("Too many
+ * authentication failures"). -J would not pass these options on to the jump host, so that one is written out. A command we do not know stays as it is.
+ */
+export function sshCommand(command: string, publicKey: unknown): string {
+  const m = COMMAND.exec(command);
+  if (!m) return command;
+  const [, port, jump, jumpPort, target] = m;
+  const key = `-i ~/.ssh/${KEY_FILE[String(publicKey ?? '').split(' ')[0]!] ?? 'id_ed25519'} -o IdentitiesOnly=yes`;
+  return `ssh ${key}${port ? ` -p ${port}` : ''}${jump ? ` -o ProxyCommand="ssh ${key}${jumpPort ? ` -p ${jumpPort}` : ''} -W %h:%p ${jump}"` : ''} ${target}`;
+}

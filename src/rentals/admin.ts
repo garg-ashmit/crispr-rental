@@ -11,7 +11,7 @@ export interface AbuseReport {
   id: string; rental_id: string | null; target: string; category: string; detail: string; reporter_sub: string | null; state: 'open' | 'resolved' | 'dismissed';
   handled_by: string | null; resolution: string | null; handled_at: Date | null; created_at: Date; rental_label?: string | null; rental_state?: string | null; owner_sub?: string | null;
 }
-export interface Control { scope: string; paused: boolean; reason: string; updated_by: string; updated_at: Date }
+export interface Control { scope: string; paused: boolean; reason: string; allowed_subs: string[]; updated_by: string; updated_at: Date }
 
 const why = (s: string) => {
   const t = s.trim().slice(0, 300);
@@ -76,14 +76,30 @@ export class Admin {
   async control(admin: User, scope: string, paused: boolean, reason: string, stopAll = false): Promise<number> {
     if (scope !== '*' && !(BACKENDS as string[]).includes(scope)) throw new HttpProblem(400, 'invalid_request', 'Unknown platform');
     const text = paused ? why(reason) : reason.trim().slice(0, 300);
-    await this.k.pool.query('UPDATE controls SET paused = $2, reason = $3, updated_by = $4, updated_at = $5 WHERE scope = $1', [scope, paused, paused ? text : '', admin.sub, this.k.now()]);
+    await this.k.pool.query(`UPDATE controls SET paused = $2, reason = $3, updated_by = $4, updated_at = $5,
+      allowed_subs = CASE WHEN $6 THEN allowed_subs ELSE '{}' END WHERE scope = $1`, [scope, paused, paused ? text : '', admin.sub, this.k.now(), paused && !stopAll]);
     await audit(this.k, this.k.pool, admin.sub, paused ? 'pause' : 'unpause', null, { scope, reason: text, stop_all: paused && stopAll });
     if (!paused || !stopAll) return 0;
     return this.stopWhere(admin, text, scope === '*' ? undefined : 'backend', scope);
   }
 
+  /** Who may rent although `scope` is paused, for example to test alone. The list ends with the pause. */
+  async allowWhilePaused(admin: User, scope: string, raw: string): Promise<void> {
+    const subs = [...new Set(raw.toLowerCase().split(/[\s,;]+/).filter(Boolean))].sort();
+    const wrong = subs.find((s) => !UUID.test(s));
+    if (wrong) throw new HttpProblem(400, 'invalid_request', 'Please check the list', `"${wrong.slice(0, 60)}" is not a user id. A user id looks like 01234567-89ab-cdef-0123-456789abcdef.`);
+    if (subs.length > 50) throw new HttpProblem(400, 'invalid_request', 'Please check the list', 'At most 50 people.');
+    await tx(this.k.lockPool, async (c) => {
+      const now = (await c.query<Control>('SELECT * FROM controls WHERE scope = $1 FOR UPDATE', [scope])).rows[0];
+      if (!now) throw new HttpProblem(400, 'invalid_request', 'Unknown platform');
+      if (!now.paused) throw new HttpProblem(409, 'not_paused', 'This is not paused', 'Everybody may rent at the moment, so there is no list.');
+      await c.query('UPDATE controls SET allowed_subs = $2 WHERE scope = $1', [scope, subs]);
+      await audit(this.k, c, admin.sub, 'pause_allow', null, { scope, added: subs.filter((s) => !now.allowed_subs.includes(s)), removed: now.allowed_subs.filter((s) => !subs.includes(s)) });
+    });
+  }
+
   async controls(): Promise<Control[]> {
-    return (await this.k.pool.query<Control>('SELECT scope, paused, reason, updated_by, updated_at FROM controls ORDER BY scope')).rows;
+    return (await this.k.pool.query<Control>('SELECT scope, paused, reason, allowed_subs, updated_by, updated_at FROM controls ORDER BY scope')).rows;
   }
 
   /** The member may start (or delete) it again; the normal time until deletion begins now. */

@@ -81,8 +81,9 @@ details>*:not(summary){margin-top:12px}
 pre.log{margin:0;padding:16px 20px;background:#0D1B1D;color:#ECF2F1;border-radius:12px;font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:12px;line-height:18px;overflow:auto;max-height:560px;white-space:pre-wrap;overflow-wrap:anywhere}
 .tools{display:flex;flex-direction:column;gap:12px}
 .fields{display:grid;grid-template-columns:repeat(auto-fit,minmax(150px,1fr));gap:12px}
-.check{flex-direction:row;align-items:center;gap:8px;font-weight:400}.check input{min-height:0;width:18px;height:18px}
+.check{flex-direction:row;align-items:center;gap:8px;font-weight:400}.check input{min-height:0;width:18px;height:18px;flex:none}
 form.inline{display:flex;flex-wrap:wrap;gap:8px;align-items:center;margin:0}
+fieldset{border:0;margin:0;padding:0;display:flex;flex-direction:column;gap:12px}legend{font-size:14px;font-weight:600;color:#4A4A4A;padding:0 0 12px}
 label{display:flex;flex-direction:column;gap:6px;font-size:14px;font-weight:600;color:#4A4A4A}
 input,select,textarea{font-family:inherit;font-size:14px;padding:10px 12px;border:1px solid #E3E6E6;border-radius:8px;background:#FFFFFF;color:#2B2B2B;min-height:44px;box-sizing:border-box;max-width:100%}
 textarea{min-height:90px}

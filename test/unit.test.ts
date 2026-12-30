@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { sessionCookie } from '../src/app.js';
-import { createHttpBackend, parseEndpoints } from '../src/backends/http.js';
+import { createHttpBackend, parseEndpoints, parseImages } from '../src/backends/http.js';
 import { BackendError } from '../src/backends/types.js';
 import { Poison, withRetries } from '../src/events/consumer.js';
 import { createHttpLedger, LedgerError } from '../src/ledger/client.js';
@@ -10,6 +10,7 @@ import { createUnread } from '../src/inbox.js';
 import { clientCredentials } from '../src/oauth.js';
 import { billable } from '../src/rentals/billing.js';
 import { buildSpec, parseEnvLines } from '../src/rentals/spec.js';
+import { sshCommand } from '../src/rentals/sshkey.js';
 import { presignGet } from '../src/storage/presign.js';
 import { KEY, SITE, sshKey } from './helpers.js';
 import { esc } from '../src/web/layout.js';
@@ -29,10 +30,10 @@ function fakeFetch(handler: (c: Call) => { status: number; body?: unknown }) {
 describe('spec validation (student input)', () => {
   const git = 'https://git.example.test/a/b.git';
   it('accepts a good hosting spec and labels it', () => {
-    expect(buildSpec('hosting', { app: 'My-Site', git_url: git, git_ref: 'main' }, [], 'apps.example.org')).toEqual({ spec: { app: 'my-site', git_url: git, git_ref: 'main', port: 8080 }, label: 'my-site.apps.example.org', claim: 'my-site' });
+    expect(buildSpec('hosting', { app: 'My-Site', git_url: git, git_ref: 'main' }, {}, 'apps.example.org')).toEqual({ spec: { app: 'my-site', git_url: git, git_ref: 'main', port: 8080 }, label: 'my-site.apps.example.org', claim: 'my-site' });
   });
   it('refuses reserved names, bad names, missing or dangerous git addresses', () => {
-    for (const bad of [{ app: 'admin' }, { app: 'a' }, { app: 'a--b' }, { git_url: '' }, { git_url: 'https://x/$(reboot)' }, { git_url: 'https://user:pw@x.test/r' }, { git_url: 'http://x.test/r' }, { git_url: 'file:///etc/passwd' }, { git_ref: '../x' }, { root_dir: '../x' }, { root_dir: '/etc' }, { root_dir: 'a/.git' }, { git_ref: '--upload-pack=x' }]) {
+    for (const bad of [{ app: 'admin' }, { app: 'a' }, { app: 'a--b' }, { git_url: '' }, { git_url: 'https://x/$(reboot)' }, { git_url: 'https://user:pw@x.test/r' }, { git_url: 'http://x.test/r' }, { git_url: 'https://x.test:8443/r' }, { git_url: 'https://x.test:99999/r' }, { git_url: 'file:///etc/passwd' }, { git_ref: '../x' }, { root_dir: '../x' }, { root_dir: '/etc' }, { root_dir: 'a/.git' }, { git_ref: '--upload-pack=x' }]) {
       expect(() => buildSpec('hosting', { ...SITE('ok-name'), ...bad }), JSON.stringify(bad)).toThrow(HttpProblem);
     }
   });
@@ -50,16 +51,40 @@ describe('spec validation (student input)', () => {
     expect(() => ok(`command="x" ${KEY}`)).toThrow(HttpProblem);
     expect(() => buildSpec('linux-instances', { image: 'arch', ssh_public_key: KEY })).toThrow(HttpProblem);
   });
+  it('offers only systems the platform has', () => {
+    const images = [{ id: 'fedora-43', name: 'Fedora 43', note: '' }];
+    expect(buildSpec('linux-instances', { image: 'fedora-43', ssh_public_key: KEY }, { images })).toEqual({ spec: { image: 'fedora-43', ssh_public_key: KEY }, label: 'Fedora 43' });
+    expect(() => buildSpec('linux-instances', { image: 'debian-12', ssh_public_key: KEY }, { images })).toThrow(HttpProblem);
+    expect(() => buildSpec('linux-instances', { image: '', ssh_public_key: KEY }, { images: [] })).toThrow(HttpProblem);
+  });
+  it('leaves out systems that do not keep to the contract', () => {
+    const good = { id: 'alpine-3.23', name: 'Alpine 3.23', note: 'Very small.' };
+    expect(parseImages({ items: [good, good, null, { id: '../x', name: 'x' }, { id: 'Arch', name: 'x' }, { id: 'kali' }, { id: 'kali', name: ' Kali ', note: 7 }, { id: 'long', name: 'n'.repeat(99), note: 'x'.repeat(999) }] }))
+      .toEqual([good, { id: 'kali', name: 'Kali', note: '' }, { id: 'long', name: 'n'.repeat(60), note: 'x'.repeat(200) }]);
+    expect(() => parseImages({})).toThrow(BackendError);
+  });
   it('offers only games the platform has', () => {
     const games = [{ id: 'campus-claim', name: 'Campus Claim' }];
-    expect(buildSpec('game-lobbies', { game: 'campus-claim', name: 'Friday night' }, games).label).toBe('Campus Claim: Friday night');
-    expect(() => buildSpec('game-lobbies', { game: 'minetest', name: 'x1' }, games)).toThrow(HttpProblem);
+    expect(buildSpec('game-lobbies', { game: 'campus-claim', name: 'Friday night' }, { games }).label).toBe('Campus Claim: Friday night');
+    expect(() => buildSpec('game-lobbies', { game: 'minetest', name: 'x1' }, { games })).toThrow(HttpProblem);
   });
   it('reads NAME=value lines and never repeats a value in an error', () => {
     expect(parseEnvLines('A=1\r\n\n# c\nB_2 = "x = y"')).toEqual({ A: '1', B_2: 'x = y' });
     expect(() => parseEnvLines('PORT=1')).toThrow(/platform/);
     try { parseEnvLines('hunter2'); expect.unreachable(); } catch (e) { expect((e as HttpProblem).detail).not.toContain('hunter2'); }
   });
+});
+
+describe('ssh command', () => {
+  const only = '-i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes';
+  it.each([
+    ['ssh student@10.1.2.3', KEY, `ssh ${only} student@10.1.2.3`],
+    ['ssh -p 2201 student@vm.example.org', KEY, `ssh ${only} -p 2201 student@vm.example.org`],
+    ['ssh -J jump@gate.example.org student@10.1.2.3', KEY, `ssh ${only} -o ProxyCommand="ssh ${only} -W %h:%p jump@gate.example.org" student@10.1.2.3`],
+    ['ssh -J jump@gate.example.org:2222 student@10.1.2.3', 'ssh-rsa AAAA', `ssh ${only} -o ProxyCommand="ssh ${only} -p 2222 -W %h:%p jump@gate.example.org" student@10.1.2.3`.replaceAll('ed25519', 'rsa')],
+    ['ssh -J jump@gate.example.org student@10.1.2.3; reboot', KEY, 'ssh -J jump@gate.example.org student@10.1.2.3; reboot'],
+    ['ssh -J a@b,c@d e@f', undefined, 'ssh -J a@b,c@d e@f'],
+  ])('%s', (from, key, to) => { expect(sshCommand(from, key)).toBe(to); });
 });
 
 describe('session cookie', () => {

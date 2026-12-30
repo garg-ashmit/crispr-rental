@@ -4,6 +4,7 @@ import { Registry } from 'prom-client';
 import { afterAll, afterEach, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { hashId, Oidc } from '../src/auth/oidc.js';
+import { BackendError } from '../src/backends/types.js';
 import { ADMIN, LINUX, OTHER, SITE, STUDENT, TEACHER, World, url } from './helpers.js';
 
 const suite = url ? describe : describe.skip;
@@ -98,6 +99,48 @@ suite('web', () => {
     expect(n).toBe(1);
   });
 
+  it('shows the systems of the platform, and serves the last list or two old ones while it cannot say', async () => {
+    const s = await signIn(STUDENT);
+    const page = async () => (await s.get('/plans/linux-small')).body;
+    const forget = () => Object.assign(w.rentals, { lists: new Map() });
+    const later = () => { for (const l of (w.rentals as unknown as { lists: Map<string, { until: number }> }).lists.values()) l.until = 0; };
+    const linux = w.backends['linux-instances'];
+    let asked = 0;
+    linux.images = async () => { asked++; return [{ id: 'kali', name: 'Kali <b>', note: 'Only for your own machines & targets.' }]; };
+    expect(await page()).toContain('value="kali" checked><span><b>Kali &lt;b&gt;</b>');
+    expect(await page()).toContain('Only for your own machines &amp; targets.');
+    expect(asked).toBe(1);
+    expect((await s.post('/plans/linux-small/rent', { ...LINUX, periods: '1', request_id: randomUUID() })).body).toContain('Pick a system: Kali');
+    const id = randomUUID();
+    await s.post('/plans/linux-small/rent', { ...LINUX, image: 'kali', periods: '1', request_id: id });
+    expect(await w.get(id)).toMatchObject({ label: 'Kali <b>', spec: { image: 'kali' } });
+    linux.images = async () => { asked++; throw new BackendError(503, 'unavailable', 'down'); };
+    later();
+    expect(await page()).toContain('value="kali"');
+    await page();
+    expect(asked).toBe(2); // a silent platform is not asked for every page
+    forget();
+    expect(await page()).toMatch(/value="ubuntu-24.04" checked[^]*value="debian-12"/);
+    linux.images = async () => { throw new BackendError(404, 'not_found', 'Not found'); };
+    forget();
+    expect(await page()).toContain('value="debian-12"');
+    linux.images = async () => [];
+    forget();
+    expect(await page()).toContain('No system can be chosen at the moment');
+    expect((await app.inject('/plans/linux-small')).body).not.toContain('Ubuntu or Debian');
+  });
+
+  it('tells about sleeping sites and closed ports before and after renting', async () => {
+    const s = await signIn(STUDENT);
+    const form = (await s.get('/plans/static-site')).body;
+    expect(form).toContain('goes to sleep');
+    expect(form).toContain('choose a plan with a database');
+    const r = await w.up(STUDENT, 'static-site', SITE('sleepy'));
+    expect((await s.get(`/rentals/${r.id}`)).body).toContain('goes to sleep');
+    const l = await w.up(STUDENT, 'linux-small', LINUX);
+    expect((await s.get(`/rentals/${l.id}`)).body).toContain('ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -p ');
+  });
+
   it('speaks of exports only when they are on', async () => {
     const r = await w.up(STUDENT, 'linux-small', LINUX);
     const s = await signIn(STUDENT);
@@ -132,7 +175,7 @@ suite('web', () => {
     const r = await w.up(STUDENT, 'linux-small', LINUX);
     for (const who of [await signIn(STUDENT, true), await signIn(ADMIN, false)]) {
       for (const p of ['/admin', '/admin/reports', '/admin/plans', '/admin/audit']) expect((await who.get(p)).statusCode).toBe(403);
-      for (const p of [`/admin/rentals/${r.id}/stop`, `/admin/rentals/${r.id}/unlock`, `/admin/rentals/${r.id}/delete`, '/admin/users/stop', '/admin/controls', `/admin/reports/${r.id}`, '/admin/plans/linux-small']) {
+      for (const p of [`/admin/rentals/${r.id}/stop`, `/admin/rentals/${r.id}/unlock`, `/admin/rentals/${r.id}/delete`, '/admin/users/stop', '/admin/controls', '/admin/controls/allow', `/admin/reports/${r.id}`, '/admin/plans/linux-small']) {
         expect((await who.post(p, { reason: 'x', scope: '*', do: 'stop', owner_sub: STUDENT.sub })).statusCode).toBe(403);
       }
     }
@@ -142,6 +185,10 @@ suite('web', () => {
     expect((await a.post('/admin/controls', { scope: '*', do: 'stop', reason: 'drill' })).statusCode).toBe(303);
     expect((await w.get(r.id)).state).toBe('stopped');
     expect((await app.inject('/')).body).toContain('New rentals paused: drill');
+    expect((await a.post('/admin/controls/allow', { scope: '*', subs: STUDENT.sub })).statusCode).toBe(303);
+    expect((await a.get('/admin')).body).toContain('1 person may still rent');
+    expect((await (await signIn(STUDENT)).get('/')).body).toContain('You are on the list');
+    for (const other of [await (await signIn(OTHER)).get('/'), await app.inject('/')]) expect(other.body).not.toMatch(new RegExp(`You are on the list|${STUDENT.sub}`));
   });
 
   it('takes abuse reports and escapes what people write', async () => {

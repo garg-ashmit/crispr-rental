@@ -127,5 +127,10 @@ export function createStubBackend(name: string, pool: Db, opts: { provisionSecon
     rebuild: async (id) => { await existing(id); },
     buildLog: async (id) => { await existing(id); return 'simulated build log\nstep 1: clone\nstep 2: build\nstep 3: done\n'; },
     games: async () => [{ id: 'campus-claim', name: 'Campus Claim' }],
+    images: async () => [
+      { id: 'ubuntu-24.04', name: 'Ubuntu 24.04 LTS', note: 'A good first choice. Installs security updates by itself.' },
+      { id: 'debian-12', name: 'Debian 12', note: 'Calm and stable. Installs security updates by itself.' },
+      { id: 'archlinux', name: 'Arch Linux', note: 'Always the newest versions. Update it yourself: sudo pacman -Syu.' },
+    ],
   };
 }

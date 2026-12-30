@@ -1,6 +1,6 @@
 import type { TokenSource } from '../oauth.js';
 import {
-  type Backend, BackendError, type BackendExport, type BackendRental, type BackendState, type BuildInfo, type Endpoint, type Game, type UsageRecord,
+  type Backend, BackendError, type BackendExport, type BackendRental, type BackendState, type BuildInfo, type Endpoint, type Game, type Image, type UsageRecord,
 } from './types.js';
 
 const STATES: BackendState[] = ['pending', 'running', 'suspended', 'failed', 'deleted'];
@@ -49,6 +49,19 @@ function parseExport(j: Json): BackendExport {
     export_id: j.export_id, state, message: text(j.message),
     ...(state === 'ready' ? { bucket: text(j.bucket, 200), key: text(j.key, 1000), bytes: Number(j.bytes ?? 0) } : {}),
   };
+}
+
+const IMAGE_ID = /^[a-z0-9][a-z0-9.-]{1,39}$/;
+/** A line that does not keep to the contract is left out; an answer without a list is no answer. */
+export function parseImages(j: Json): Image[] {
+  if (!Array.isArray(j.items)) throw new BackendError(502, 'bad_answer', 'unreadable list of systems');
+  const seen = new Set<string>();
+  return (j.items as (Json | null)[]).slice(0, 50).flatMap((i): Image[] => {
+    const id = text(i?.id, 60), name = text(i?.name, 60).trim();
+    if (!IMAGE_ID.test(id) || !name || seen.has(id)) return [];
+    seen.add(id);
+    return [{ id, name, note: text(i?.note, 200).trim() }];
+  });
 }
 
 const amount = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
@@ -133,5 +146,6 @@ export function createHttpBackend(name: string, baseUrl: string, token: TokenSou
       const j = await json('GET', '/v1/games');
       return (Array.isArray(j.items) ? (j.items as Json[]) : []).slice(0, 50).map((g): Game => ({ id: text(g.id, 60), name: text(g.name, 60) })).filter((g) => g.id && g.name);
     },
+    images: async () => parseImages(await json('GET', '/v1/images')),
   };
 }

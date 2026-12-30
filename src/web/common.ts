@@ -3,6 +3,7 @@ import type { Endpoint } from '../backends/types.js';
 import type { BackendMode } from '../config.js';
 import { HttpProblem } from '../problem.js';
 import type { Plan, Rental, Rentals } from '../rentals/service.js';
+import { sshCommand } from '../rentals/sshkey.js';
 import { esc, page, type Viewer as BaseViewer } from './layout.js';
 
 export type Viewer = BaseViewer & { mfa: boolean };
@@ -55,7 +56,8 @@ const REASON: Record<string, string> = {
 export const reasonText = (s: string): string => REASON[s] ?? s;
 
 export const status = (s: string) => `<span class="st st-${esc(s)}">${esc(LABEL[s] ?? s)}</span>`;
-export const plural = (n: number, word: string) => `${n} ${word}${n === 1 ? '' : 's'}`;
+export const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
+export const SLEEP_NOTE = 'A site that nobody visits for 30 minutes goes to sleep and wakes at the next visit. Background work, such as timers and bots, stops while it sleeps.';
 export const user = (v: Viewer) => ({ sub: v.sub, email: v.email, roles: v.roles });
 export const csrf = (v: Viewer) => `<input type="hidden" name="csrf" value="${esc(v.csrf)}">`;
 export const body = (req: FastifyRequest) => (req.body ?? {}) as Record<string, unknown>;
@@ -89,7 +91,8 @@ export const notice = (req: FastifyRequest): string => {
 };
 
 /** Rows of the first version hold a single object instead of the list. */
-export const endpointsOf = (r: Rental): Endpoint[] => (Array.isArray(r.endpoints) ? r.endpoints : []);
+export const endpointsOf = (r: Rental): Endpoint[] => (Array.isArray(r.endpoints) ? r.endpoints : [])
+  .map((e: Endpoint) => (e.kind === 'ssh' ? { ...e, command: sshCommand(e.command, r.spec.ssh_public_key) } : e));
 export const endpointsHtml = (r: Rental): string => endpointsOf(r).map((e) => (
   e.kind === 'https' ? `<a href="${esc(e.url)}" rel="noopener noreferrer">${esc(e.url)}</a>`
     : e.kind === 'ssh' ? `<code>${esc(e.command)}</code>` : `<code>${esc(e.host)}:${esc(e.port)}</code> (${esc(e.kind)})`)).join('<br>');
