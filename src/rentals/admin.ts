@@ -20,7 +20,7 @@ const why = (s: string) => {
 };
 const whole = (v: unknown, name: string, min: number, max: number): number => {
   const n = Number(v);
-  if (!Number.isInteger(n) || n < min || n > max || v === '' || v === undefined) throw new HttpProblem(400, 'invalid_request', 'Please check the form', `${name} must be a whole number from ${min} to ${max}.`);
+  if (!Number.isInteger(n) || n < min || n > max || !['number', 'string'].includes(typeof v) || v === '') throw new HttpProblem(400, 'invalid_request', 'Please check the form', `${name} must be a whole number from ${min} to ${max}.`);
   return n;
 };
 
@@ -233,5 +233,61 @@ export class Admin {
       `UPDATE plans SET name = $2, description = $3, active = $4, units_per_period = $5, display_tokens_per_period = $6, max_periods = $7, resources = $8, updated_at = $9, weekly_hours = $10 WHERE slug = $1`,
       [slug, next.name, next.description, next.active, next.units_per_period, next.display_tokens_per_period, next.max_periods, next.resources, this.k.now(), next.weekly_hours]);
     await audit(this.k, this.k.pool, admin.sub, 'plan_edit', null, { slug, before: { active: p.active, units: p.units_per_period, tokens: p.display_tokens_per_period, max: p.max_periods, hours: p.weekly_hours, resources: p.resources }, after: { active: next.active, units: next.units_per_period, tokens: next.display_tokens_per_period, max: next.max_periods, hours: next.weekly_hours, resources: next.resources } });
+  }
+
+  /** The same for the moderator portal: only the fields that are sent change. */
+  async patchPlan(admin: User, slug: string, b: Record<string, unknown>): Promise<void> {
+    const p = (await this.k.pool.query<Plan>(`SELECT * FROM plans WHERE slug = $1 AND period = 'week'`, [slug])).rows[0];
+    if (!p) throw new HttpProblem(404, 'unknown_plan', 'No such plan');
+    const known = ['name', 'description', 'active', 'units_per_week', 'tokens_per_week', 'weekly_hours', 'excluded_images', 'cpu_millicores', 'memory_mib', 'storage_gib', 'database_mib', 'egress_mbps', 'max_processes'];
+    const strange = Object.keys(b).find((k) => !known.includes(k));
+    if (strange) throw new HttpProblem(400, 'invalid_request', 'Please check the values', `Unknown field: ${strange.slice(0, 60)}`);
+    // Only "no limit of hours" is a null that means something.
+    const empty = Object.keys(b).find((k) => b[k] === null && k !== 'weekly_hours');
+    if (empty) throw new HttpProblem(400, 'invalid_request', 'Please check the values', `${empty} must not be null.`);
+    const { images, database } = { images: b.excluded_images, database: b.database_mib };
+    if (images !== undefined && !(Array.isArray(images) && images.length <= 50 && images.every((x) => typeof x === 'string' && /^[a-z0-9][a-z0-9.-]{1,39}$/.test(x)))) throw new HttpProblem(400, 'invalid_request', 'Please check the values', 'excluded_images must be a list of system ids.');
+    const db = database === undefined ? undefined : whole(database, 'Database', 0, 10_000);
+    if (b.active !== undefined && typeof b.active !== 'boolean') throw new HttpProblem(400, 'invalid_request', 'Please check the values', 'active must be true or false.');
+    await this.editPlan(admin, slug, {
+      name: b.name ?? p.name, description: b.description ?? p.description, active: (b.active ?? p.active) ? 'on' : '', units_per_period: b.units_per_week ?? p.units_per_period, display_tokens_per_period: b.tokens_per_week ?? p.display_tokens_per_period,
+      max_periods: p.max_periods, weekly_hours: b.weekly_hours === undefined ? p.weekly_hours : b.weekly_hours, cpu_millicores: b.cpu_millicores ?? p.resources.cpu_millicores, memory_mib: b.memory_mib ?? p.resources.memory_mib,
+      storage_gib: b.storage_gib ?? p.resources.storage_gib, egress_mbps: b.egress_mbps ?? p.resources.egress_mbps, max_processes: b.max_processes ?? p.resources.max_processes,
+    });
+    if (images === undefined && db === undefined) return;
+    await this.k.pool.query(
+      `UPDATE plans SET excluded_images = coalesce($2, excluded_images), resources = CASE WHEN $3::int IS NULL THEN resources ELSE jsonb_set(resources, '{extra,database_mib}', to_jsonb($3::int)) END, updated_at = $4 WHERE slug = $1`,
+      [slug, images ?? null, db ?? null, this.k.now()]);
+    await audit(this.k, this.k.pool, admin.sub, 'plan_edit', null, { slug, before: { excluded_images: p.excluded_images, database_mib: p.resources.extra?.database_mib ?? 0 }, after: { excluded_images: images, database_mib: db } });
+  }
+
+  async places(): Promise<{ backend: string; places: number | null; paid_only: number }[]> {
+    return (await this.k.pool.query('SELECT backend, places, paid_only FROM service_places ORDER BY backend')).rows;
+  }
+
+  /** places null: the platform alone decides when it is full. */
+  async patchPlaces(admin: User, backend: string, b: Record<string, unknown>): Promise<void> {
+    const before = (await this.places()).find((x) => x.backend === backend);
+    if (!before) throw new HttpProblem(404, 'unknown_service', 'No such service');
+    const places = b.places === undefined ? before.places : b.places === null ? null : whole(b.places, 'Places', 0, 10_000);
+    const paidOnly = b.paid_only === undefined ? before.paid_only : whole(b.paid_only, 'Places for paid plans', 0, 10_000);
+    if (places !== null && paidOnly > places) throw new HttpProblem(400, 'invalid_request', 'Please check the values', 'There cannot be more places for paid plans than places.');
+    await this.k.pool.query('UPDATE service_places SET places = $2, paid_only = $3, updated_at = $4 WHERE backend = $1', [backend, places, paidOnly, this.k.now()]);
+    await audit(this.k, this.k.pool, admin.sub, 'places_edit', null, { backend, before: { places: before.places, paid_only: before.paid_only }, after: { places, paid_only: paidOnly } });
+  }
+
+  async patchLimits(admin: User, b: Record<string, unknown>): Promise<void> {
+    const range: Record<string, [number, number]> = { max_rentals: [0, 50], creates_per_hour: [0, 1000], cpu_millicores: [0, 64_000], memory_mib: [0, 262_144], storage_gib: [0, 10_000] };
+    const next = Object.entries(b).map(([name, v]): [string, number] => {
+      const r = Object.hasOwn(range, name) ? range[name]! : undefined;
+      if (!r) throw new HttpProblem(400, 'invalid_request', 'Please check the values', `Unknown field: ${name.slice(0, 60)}`);
+      return [name, whole(v, name, ...r)];
+    });
+    if (!next.length) return;
+    const before = Object.fromEntries((await this.k.pool.query<{ name: string; value: number }>('SELECT name, value FROM app_limits')).rows.map((x) => [x.name, x.value]));
+    await tx(this.k.pool, async (c) => {
+      for (const [name, value] of next) await c.query('INSERT INTO app_limits (name, value, updated_by, updated_at) VALUES ($1, $2, $3, $4) ON CONFLICT (name) DO UPDATE SET value = $2, updated_by = $3, updated_at = $4', [name, value, admin.sub, this.k.now()]);
+      await audit(this.k, c, admin.sub, 'limits_edit', null, { before, after: Object.fromEntries(next) });
+    });
   }
 }

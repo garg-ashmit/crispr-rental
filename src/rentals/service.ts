@@ -2,7 +2,7 @@ import { Counter, Gauge, type Registry } from 'prom-client';
 import type pg from 'pg';
 import { type Backend, BackendError, type BuildInfo, FEATURES, type Game, type Image, type LiveUsage } from '../backends/types.js';
 import { BACKENDS, type BackendName } from '../config.js';
-import { type Db, tx } from '../db.js';
+import { type Db, type Q, tx } from '../db.js';
 import { type Ledger, LedgerError } from '../ledger/client.js';
 import { HttpProblem } from '../problem.js';
 import type { S3Settings } from '../storage/presign.js';
@@ -250,6 +250,13 @@ export class Rentals {
     return Object.fromEntries(rows.map((r) => [r.state, Number(r.n)]));
   }
 
+  /** The limits of today: the settings file, with what an admin changed. */
+  async limits(c: Q = this.k.pool): Promise<Settings['limits']> {
+    const set = Object.fromEntries((await c.query<{ name: string; value: number }>('SELECT name, value FROM app_limits')).rows.map((x) => [x.name, x.value]));
+    const l = this.k.s.limits;
+    return { ...l, maxActivePerUser: set.max_rentals ?? l.maxActivePerUser, maxCreatesPerHour: set.creates_per_hour ?? l.maxCreatesPerHour, cpuMillicores: set.cpu_millicores ?? l.cpuMillicores, memoryMib: set.memory_mib ?? l.memoryMib, storageGib: set.storage_gib ?? l.storageGib };
+  }
+
   // ------------------------------------------------------------------------------------------------------------------ renting
   /** Limits and kill switches. The caller holds the member's advisory lock, so two requests at once cannot both slip through. */
   private async mayStart(c: pg.PoolClient, sub: string, want: { backend: BackendName; resources: Plan['resources']; fresh: boolean; free: boolean }): Promise<void> {
@@ -265,15 +272,16 @@ export class Rentals {
          FROM rentals r JOIN plans p ON p.id = r.plan_id CROSS JOIN LATERAL (SELECT coalesce(r.resources, p.resources) AS v) res WHERE r.owner_sub = $1`,
       [sub, LIVE_STATES, new Date(now().getTime() - 3600_000), want.backend])).rows[0]!;
     const w = want.resources;
-    if (t.live >= s.limits.maxActivePerUser) throw new HttpProblem(409, 'limit_reached', 'Rental limit reached', `You can hold at most ${s.limits.maxActivePerUser} rentals at a time, paused ones included. Delete one first.`);
+    const limits = await this.limits(c);
+    if (t.live >= limits.maxActivePerUser) throw new HttpProblem(409, 'limit_reached', 'Rental limit reached', `You can hold at most ${limits.maxActivePerUser} rentals at a time, paused ones included. Delete one first.`);
     if (want.free && t.free) throw new HttpProblem(409, 'free_limit', want.backend === 'hosting' ? 'Only one free website is possible' : 'Only one free instance is possible', want.backend === 'hosting' ? 'Delete your free website first, or choose a paid plan.' : 'Delete your free instance first, also when it is paused, or choose a paid plan.');
-    if (t.cpu + w.cpu_millicores > s.limits.cpuMillicores || t.mem + w.memory_mib > s.limits.memoryMib) {
-      throw new HttpProblem(409, 'limit_reached', 'Resource limit reached', `All your running rentals together can use at most ${s.limits.cpuMillicores / 1000} CPUs and ${s.limits.memoryMib / 1024} GiB of memory.`);
+    if (t.cpu + w.cpu_millicores > limits.cpuMillicores || t.mem + w.memory_mib > limits.memoryMib) {
+      throw new HttpProblem(409, 'limit_reached', 'Resource limit reached', `All your running rentals together can use at most ${limits.cpuMillicores / 1000} CPUs and ${limits.memoryMib / 1024} GiB of memory.`);
     }
     if (!want.fresh) return;
-    if (t.recent >= s.limits.maxCreatesPerHour) throw new HttpProblem(429, 'rate_limited', 'Too many new rentals', 'Please wait a while before renting again.');
-    if (t.disk + w.storage_gib > s.limits.storageGib) {
-      throw new HttpProblem(409, 'limit_reached', 'Storage limit reached', `All your rentals together, stopped ones included, can keep at most ${s.limits.storageGib} GiB. Delete one you no longer need.`);
+    if (t.recent >= limits.maxCreatesPerHour) throw new HttpProblem(429, 'rate_limited', 'Too many new rentals', 'Please wait a while before renting again.');
+    if (t.disk + w.storage_gib > limits.storageGib) {
+      throw new HttpProblem(409, 'limit_reached', 'Storage limit reached', `All your rentals together, stopped ones included, can keep at most ${limits.storageGib} GiB. Delete one you no longer need.`);
     }
   }
 

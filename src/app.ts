@@ -17,6 +17,9 @@ import { registerDocs } from './web/docs.js';
 import { registerOrder } from './web/order.js';
 import { registerRentals } from './web/rentals.js';
 import { registerServices } from './web/services.js';
+import { registerAdminApi } from './web/admin-api.js';
+import { registerMinecraft } from './web/minecraft.js';
+import type { Minecraft } from './minecraft.js';
 import type { BackendMode } from './config.js';
 
 /** Over HTTPS the __Host- prefix is used: then no other site below the same domain (such as a student's page) can set this cookie. */
@@ -43,6 +46,10 @@ export interface AppDeps {
   issuer: string;
   /** The name in the footer, and the public repository. */
   gamesUrl?: string;
+  siteSleepMinutes?: number;
+  linuxSleepMinutes?: number;
+  dataExport?: boolean;
+  minecraft?: { api: Minecraft; address: string };
   createdBy?: string;
   repoUrl?: string;
   /** Campus Git signs its push messages with it. Unset: the address does not exist. */
@@ -50,6 +57,8 @@ export interface AppDeps {
   /** extra readiness checks (name -> check) */
   ready?: Record<string, () => Promise<unknown>>;
   logger?: boolean;
+  /** tests: where the log goes */
+  logStream?: NodeJS.WritableStream;
 }
 
 function cookies(req: FastifyRequest): Record<string, string> {
@@ -67,6 +76,7 @@ export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
   const SESSION_COOKIE = sessionCookie(d.cookieSecure);
   const app = Fastify({
     logger: d.logger === false ? false : {
+      ...(d.logStream ? { stream: d.logStream } : {}),
       level: d.logLevel ?? 'info',
       base: { service: 'rental-service' },
       timestamp: () => `,"ts":"${new Date().toISOString()}"`,
@@ -131,7 +141,7 @@ export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
     if (req.url.startsWith('/assets/') || ['/healthz', '/readyz', '/metrics'].includes(req.url)) return;
     const s = await d.oidc.session(cookies(req)[SESSION_COOKIE]);
     if (s) {
-      req.viewer = { sub: s.sub, name: s.name, email: s.email, roles: s.roles, csrf: s.csrf, mfa: s.mfa };
+      req.viewer = { sub: s.sub, name: s.name, email: s.email, roles: s.roles, csrf: s.csrf, mfa: s.mfa, authAt: s.auth_at };
       req.log = req.log.child({ sub: s.sub });
       if (req.method === 'GET' && (req.headers.accept ?? '').includes('text/html')) req.viewer.balance = await d.rentals.balance(req.viewer);
     }
@@ -175,7 +185,7 @@ export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
   const cookie = (reply: FastifyReply, value: string, maxAge: number) =>
     reply.header('Set-Cookie', `${SESSION_COOKIE}=${value}; Path=/; HttpOnly; SameSite=Lax; Max-Age=${maxAge}${d.cookieSecure ? '; Secure' : ''}`);
 
-  app.get<{ Querystring: { return_to?: string } }>('/login', async (req, reply) => reply.redirect(await d.oidc.begin(req.query.return_to ?? '/'), 302));
+  app.get<{ Querystring: { return_to?: string; fresh?: string } }>('/login', async (req, reply) => reply.redirect(await d.oidc.begin(req.query.return_to ?? '/', req.query.fresh === '1'), 302));
   app.get<{ Querystring: { code?: string; state?: string; error?: string } }>('/auth/callback', async (req, reply) => {
     if (req.query.error || !req.query.code || !req.query.state) throw new HttpProblem(400, 'login_failed', 'Sign-in was cancelled or failed', 'Please try again.');
     const { sessionId, returnTo } = await d.oidc.finish(req.query.code, req.query.state);
@@ -191,13 +201,15 @@ export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
   });
 
   const pages = {
-    rentals: d.rentals, ledgerMode: d.ledgerMode, backendModes: d.backendModes, adminRequireMfa: d.adminRequireMfa, displayTz: d.displayTz ?? 'UTC', templateUrl: d.templateUrl, gamesUrl: d.gamesUrl,
+    rentals: d.rentals, ledgerMode: d.ledgerMode, backendModes: d.backendModes, adminRequireMfa: d.adminRequireMfa, displayTz: d.displayTz ?? 'UTC', templateUrl: d.templateUrl, gamesUrl: d.gamesUrl, siteSleepMinutes: d.siteSleepMinutes, linuxSleepMinutes: d.linuxSleepMinutes, dataExport: d.dataExport, minecraft: d.minecraft,
   };
   registerOrder(app, pages);
   registerListings(app, pages);
   registerDocs(app, pages);
   registerRentals(app, pages);
   registerAdmin(app, pages);
-  registerServices(app, { rentals: d.rentals, oidc: d.oidc, pushSecret: d.pushSecret });
+  registerMinecraft(app, pages);
+  registerAdminApi(app, { rentals: d.rentals, oidc: d.oidc });
+  registerServices(app, { rentals: d.rentals, oidc: d.oidc, pushSecret: d.pushSecret, publicUrl: d.publicUrl, dataExport: !!d.dataExport });
   return app;
 }

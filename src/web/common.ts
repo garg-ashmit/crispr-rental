@@ -1,12 +1,13 @@
 import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Endpoint } from '../backends/types.js';
 import type { BackendMode } from '../config.js';
+import type { Minecraft } from '../minecraft.js';
 import { HttpProblem } from '../problem.js';
 import type { Kind, Plan, Rental, Rentals } from '../rentals/service.js';
 import { sshCommand } from '../rentals/sshkey.js';
 import { esc, page, type Viewer as BaseViewer } from './layout.js';
 
-export type Viewer = BaseViewer & { mfa: boolean };
+export type Viewer = BaseViewer & { mfa: boolean; authAt?: Date | null };
 
 export interface PageDeps {
   rentals: Rentals;
@@ -16,6 +17,12 @@ export interface PageDeps {
   displayTz: string;
   /** The static-site template repository, once it is published. */
   templateUrl?: string;
+  /** After how long without visitors a website, or without use a machine, goes to sleep: the same values as on the platforms. Unset: the pages say nothing about it. */
+  siteSleepMinutes?: number;
+  linuxSleepMinutes?: number;
+  /** "Download my data" of Crispr One asks this service. */
+  dataExport?: boolean;
+  minecraft?: { api: Minecraft; address: string };
   /** The game server with the two games of the club. */
   gamesUrl?: string;
 }
@@ -35,6 +42,7 @@ const NOTICES: Record<string, string> = {
   listing_removed: 'The listing was removed. The service continues to run.',
   listing_failed: 'Your service was ordered, but the listing could not be saved. Open Edit under "Your listings" and try again.',
   decided: 'Done. The decision was recorded.',
+  game_password: 'Password saved. You can join the server now.',
   paused: 'Paused. Files are preserved.',
   unpaused: 'The instance is starting.',
   queued: 'You joined the queue. No tokens are charged while you wait. This page shows when it is your turn.',

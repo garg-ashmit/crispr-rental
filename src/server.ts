@@ -11,6 +11,7 @@ import { BACKENDS, type BackendName, loadConfig } from './config.js';
 import { Poison, startConsumer } from './events/consumer.js';
 import { createHttpLedger, createStubLedger } from './ledger/client.js';
 import { startLoop } from './loop.js';
+import { createMinecraft, createStubMinecraft } from './minecraft.js';
 import { clientCredentials } from './oauth.js';
 import { createAmqpPublisher } from './outbox/amqp-publisher.js';
 import { startRelay } from './outbox/relay.js';
@@ -73,7 +74,8 @@ const rentals = new Rentals({
 const app = await buildApp({
   pool, rentals, oidc, registry, logLevel: config.logLevel, publicUrl: config.publicUrl, cookieSecure: config.cookieSecure, issuer: config.oidc.issuer,
   ledgerMode: ledger.mode, backendModes: Object.fromEntries(BACKENDS.map((b) => [b, config.backends[b].mode])),
-  adminRequireMfa: config.adminRequireMfa, displayTz: config.displayTz, links: config.links, templateUrl: config.templateUrl, gamesUrl: config.gamesUrl,
+  adminRequireMfa: config.adminRequireMfa, displayTz: config.displayTz, links: config.links, templateUrl: config.templateUrl, gamesUrl: config.gamesUrl, siteSleepMinutes: config.siteSleepMinutes, linuxSleepMinutes: config.linuxSleepMinutes, dataExport: config.dataExport,
+  minecraft: config.minecraftAddress ? { address: config.minecraftAddress, api: config.backends['game-lobbies'].mode === 'http' ? createMinecraft(config.backends['game-lobbies'].url!.replace(/\/$/, ''), backendToken!) : createStubMinecraft() } : undefined,
   createdBy: config.createdBy, repoUrl: config.repoUrl, pushSecret: config.push?.secret,
   ready: { oidc: () => oidc.discovery() },
 });

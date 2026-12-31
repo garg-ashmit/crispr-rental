@@ -35,7 +35,7 @@ createServer(async (q, r) => {
   if (u.pathname === '/token') {
     const c = codes.get(f.get('code')); codes.delete(f.get('code'));
     if (!c || createHash('sha256').update(f.get('code_verifier') ?? '').digest('base64url') !== c.challenge) return json({ error: 'invalid_grant' }, 400);
-    return json({ id_token: await sign({ ...c.claims, nonce: c.nonce }, c.aud, c.sub), access_token: await sign(c.claims, 'urn:crisper:api', c.sub), expires_in: 600 });
+    return json({ id_token: await sign({ ...c.claims, nonce: c.nonce, auth_time: Math.floor(Date.now() / 1000) }, c.aud, c.sub), access_token: await sign(c.claims, 'urn:crisper:api', c.sub), expires_in: 600 });
   }
   json({ error: 'not_found' }, 404);
 }).listen(PORT + 1, '127.0.0.1');
@@ -43,7 +43,7 @@ createServer(async (q, r) => {
 // Only what the demo needs: no setting of another installation in this terminal may slip in.
 for (const k of Object.keys(process.env)) if (/^(OIDC|LEDGER|BACKEND|AMQP|S3|PUSH|IDENTITY|COOKIE)_|^(ENV_NAME|PUBLIC_URL|PORT|CAMPUS_GIT_URL|APPS_DOMAIN)$/.test(k)) delete process.env[k];
 Object.assign(process.env, {
-  DATABASE_URL: 'postgres://postgres:test@127.0.0.1:55432/rental', LISTEN_HOST: '127.0.0.1', PORT: String(PORT), PUBLIC_URL: APP, DISPLAY_TZ: process.env.DISPLAY_TZ ?? 'Asia/Kolkata', OIDC_ISSUER: ISS, LOG_LEVEL: process.env.LOG_LEVEL ?? 'warn',
+  DATABASE_URL: 'postgres://postgres:test@127.0.0.1:55432/rental', LISTEN_HOST: '127.0.0.1', PORT: String(PORT), GAMES_URL: process.env.GAMES_URL ?? 'https://games.example.org', MINECRAFT_ADDRESS: 'minecraft.example.org', SITE_SLEEP_MINUTES: '180', LINUX_SLEEP_MINUTES: '30', CREATED_BY: 'the club', REPO_URL: 'https://github.com/garg-ashmit/crispr-rental', PUBLIC_URL: APP, DISPLAY_TZ: process.env.DISPLAY_TZ ?? 'Asia/Kolkata', OIDC_ISSUER: ISS, LOG_LEVEL: process.env.LOG_LEVEL ?? 'warn',
   PORTAL_LINKS: JSON.stringify([['Crispr One', `${APP}/`], ['Rentals', `${APP}/`]]),
 });
 await import('../src/server.ts');

@@ -1,7 +1,34 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
-import { type PageDeps, send } from './common.js';
+import { type PageDeps, plural, planSize, send, tokensPerWeek } from './common.js';
+import { ASSETS_DIR, esc, one, siteInfo } from './layout.js';
 
-/** The documentation. Only what really runs is described (the full text comes with its own step). */
-export function registerDocs(app: FastifyInstance, _d: PageDeps): void {
-  app.get('/docs', (req, reply) => send(reply, { title: 'Documentation', viewer: req.viewer, active: 'docs', body: '<div class="head"><div><h1 class="t">Documentation</h1><p class="lead">The documentation is being written.</p></div></div>' }));
+const file = (name: string) => readFileSync(join(ASSETS_DIR, 'docs', name), 'utf8');
+const TEXT = file('docs.html').replace('%%RENTALS%%', () => file('rentals.svg')).replace('%%DEPLOY%%', () => file('deploy.svg'));
+
+/** The documentation says only what is true for this installation: parts that are switched off are left out, and numbers come from where they are kept. */
+export function registerDocs(app: FastifyInstance, d: PageDeps): void {
+  const { rentals } = d;
+  app.get('/docs', async (req, reply) => {
+    const [plans, limits] = await Promise.all([rentals.plans(), rentals.limits()]);
+    const table = (backend: string) => {
+      const list = plans.filter((p) => p.backend === backend && p.period === 'week');
+      const linux = backend === 'linux-instances';
+      return `<div class="tw"><table><tr><th>Plan</th><th>CPU and memory</th><th>${linux ? 'Running time' : 'Storage'}</th><th>Price</th></tr>${list.map((p) => `<tr><td>${esc(p.name)}${!linux && !p.display_tokens_per_period ? ' (websites only)' : ''}</td><td>${esc(planSize(p))}</td><td>${linux ? (p.weekly_hours ? `${p.weekly_hours} hours per week` : 'Not limited') : `${p.resources.storage_gib} GB`}</td><td>${tokensPerWeek(p.display_tokens_per_period)}</td></tr>`).join('')}</table></div>`;
+    };
+    const site = siteInfo();
+    const copies = rentals.exports.on;
+    const on: Record<string, boolean> = {
+      copies, nocopies: !copies, restore: copies && rentals.k.s.restoreBackends.length > 0, sitesleep: !!d.siteSleepMinutes, linuxsleep: !!d.linuxSleepMinutes, gamefiles: rentals.listings.files,
+      minecraft: !!d.minecraft, export: !!d.dataExport, repo: !!site.repoUrl, author: !!site.createdBy, noauthor: !site.createdBy,
+    };
+    const time = (minutes: number | undefined) => (!minutes ? '' : minutes % 60 ? plural(minutes, 'minute') : plural(minutes / 60, 'hour'));
+    const values: Record<string, string> = {
+      PLANS_HOSTING: table('hosting'), PLANS_LINUX: table('linux-instances'), MAX: esc(limits.maxActivePerUser), KEEP: esc(rentals.k.s.stoppedKeepDays), SITE_SLEEP: time(d.siteSleepMinutes), LINUX_SLEEP: time(d.linuxSleepMinutes),
+      DOMAIN: esc(rentals.k.s.appsDomain), REPO: esc(site.repoUrl), AUTHOR: esc(site.createdBy), HELP: one('/help'),
+    };
+    const body = TEXT.replace(/<!--if:(\w+)-->([^]*?)<!--end-->/g, (_m, name: string, text: string) => (on[name] ? text : '')).replace(/%%(\w+)%%/g, (_m, name: string) => values[name] ?? '');
+    return send(reply, { title: 'Documentation', viewer: req.viewer, active: 'docs', body });
+  });
 }

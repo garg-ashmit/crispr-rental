@@ -1,6 +1,6 @@
 {
   "name": "crispr-rental",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "private": true,
   "license": "MIT",
   "type": "module",
@@ -38,5 +38,8 @@
     "tsx": "4.23.16",
     "typescript": "7.0.2",
     "vitest": "5.1.2"
+  },
+  "overrides": {
+    "glob": "15.0.20"
   }
 }

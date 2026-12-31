@@ -109,6 +109,13 @@ services:
       CLAMAV_HOST: ${CLAMAV_HOST:-}
       CLAMAV_PORT: ${CLAMAV_PORT:-3310}
       GAMES_URL: ${GAMES_URL:-}
+      # Said on the pages; the same values as on the platforms (IDLE_SLEEP_MINUTES of hosting, IDLE_MINUTES of linux-instances). Unset: not mentioned.
+      SITE_SLEEP_MINUTES: ${SITE_SLEEP_MINUTES:-}
+      LINUX_SLEEP_MINUTES: ${LINUX_SLEEP_MINUTES:-}
+      # "Download my data" of Crispr One may ask here: GET /internal/v1/export/<person>
+      DATA_EXPORT_ENABLED: ${DATA_EXPORT_ENABLED:-false}
+      # What players type, for example minecraft.example.org. Needs game-lobbies with the game accounts.
+      MINECRAFT_ADDRESS: ${MINECRAFT_ADDRESS:-}
       # Platforms that can fill a new rental from a copy, for example "hosting,linux-instances". Empty: copies can only be downloaded.
       RESTORE_FROM_COPY: ${RESTORE_FROM_COPY:-}
       # Policy

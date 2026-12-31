@@ -9,6 +9,7 @@ import { type PageDeps, type Viewer, body, checkCsrf, csrf, helpers, notice, pla
 import { parseListing } from '../rentals/listings.js';
 import { esc } from './layout.js';
 import { listingViews } from './listings.js';
+import { gameTabs } from './minecraft.js';
 import { type FormData, formOf, readForm } from './upload.js';
 
 type Form = Record<string, unknown>;
@@ -67,6 +68,7 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
   };
 
   const keep = d.rentals.k.s.stoppedKeepDays;
+  const sleep = (m: number) => (m % 60 ? plural(m, 'minute') : plural(m / 60, 'hour'));
   const pausedNote = async (v: Viewer | undefined, backend: string) => (await d.rentals.admin.controls()).filter((c) => c.paused && (c.scope === '*' || c.scope === backend))
     .map((c) => `<div class="warnb">New rentals are paused: ${esc(c.reason)}${v && c.allowed_subs.includes(v.sub) ? ' <b>You are on the list of people who may rent anyway.</b>' : ''}</div>`).join('');
   const refused = (p?: HttpProblem) => (p ? `<div class="err" role="alert" tabindex="-1" autofocus><b>${esc(p.title)}.</b> ${esc(p.detail ?? '')}</div>` : '');
@@ -89,7 +91,7 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
         ${area(f, 'env', 'Environment variables (optional)', 'rows="3" placeholder="API_URL=https://api.example.org"', 'One per line, NAME=value. Values are stored encrypted by the hosting platform and are never displayed again.')}</div></section>
       <section class="blk"><h2 class="s">Address</h2><div class="form">${field(f, 'app', game ? 'Server name' : 'Website name', `required minlength="3" maxlength="32" placeholder="my-project" autocapitalize="none" data-address="${esc(domain)}"`, '3 to 32 characters: lowercase letters, digits and hyphens.')}
         <div class="addr" id="addr" aria-live="polite">Your address: <b>https://${SAMPLE}.${esc(domain)}</b></div></div></section>${load.state === 'full' ? '' : await listed.section(kind, f, v)}</div>
-      ${summary(plans, (p) => [['Term', p.display_tokens_per_period ? '1 week, renewable' : '7 days, renewable'], ['Files kept', `${keep} days after the term`]], button,
+      ${summary(plans, (p) => [['Term', p.display_tokens_per_period ? '1 week, renewable' : '7 days, renewable'], ...(d.siteSleepMinutes ? [['Inactive after', `${sleep(d.siteSleepMinutes)} without visitors`] as [string, string]] : []), [d.rentals.exports.on ? 'Backup' : 'Files kept', `${keep} days after the term`]], button,
     game ? ['How to publish a game', '/docs#games'] : ['Prepare your application for deployment', '/docs#dockerfile'])}</div></form>`;
   };
 
@@ -108,7 +110,7 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
     const v = req.viewer;
     const load = await d.rentals.places.load('hosting', undefined, v?.sub);
     return send(reply.status(p?.status ?? 200), {
-      title: 'Game Lobbies', viewer: v, active: 'games', body: `<div class="head"><div><h1 class="t">Game Lobbies</h1><p class="lead">Play games created by students, or publish your own.</p></div></div>
+      title: 'Game Lobbies', viewer: v, active: 'games', body: `<div class="head"><div><h1 class="t">Game Lobbies</h1><p class="lead">${d.minecraft ? 'Play games created by students, or join a server hosted by CRISPR.' : 'Play games created by students, or publish your own.'}</p></div>${gameTabs(d, 'student')}</div>
       ${notice(req)}${stubBanner()}${refused(p)}${await pausedNote(v, 'hosting')}
       <section class="blk"><h2 class="s">Games on campus</h2>${await listed.cards('game', v)}</section>${await listed.mine('game', v)}
       <div class="head"><h2 class="t" style="margin:0;font-size:26px;line-height:34px;color:#4A4A4A">Publish a game</h2><a class="link ext" href="/docs#games">How it works</a></div>${await hostingForm(v, 'game', f, load)}`,
@@ -140,7 +142,7 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
       ${plans.length ? `<form class="oform" method="post" action="/linux">${v ? csrf(v) : ''}<input type="hidden" name="request_id" value="${randomUUID()}">${planList(plans, g, chosen)}
       <div class="order"><div style="min-width:0"><section class="blk"><h2 class="s">Operating system</h2>${grey ? `<style>${grey}</style>` : ''}<div class="os" role="radiogroup" aria-label="Operating system">${images.map((i, n) => `<label data-os="${esc(i.id)}"><input type="radio" name="image" required value="${esc(i.id)}"${(f.image ?? images[0]!.id) === i.id || (!images.some((x) => x.id === f.image) && !n) ? ' checked' : ''}><span><b>${esc(i.name)}</b>${i.note ? `<small>${esc(i.note)}</small>` : ''}</span></label>`).join('') || '<p class="fine">No system can be chosen at the moment. Please try again later.</p>'}</div></section>
       <section class="blk"><h2 class="s">Access</h2>${area(f, 'ssh_public_key', 'SSH public key', 'rows="3" required placeholder="ssh-ed25519 AAAA..."', 'Paste the content of the file ending in .pub. <a class="link" href="/docs#ssh">Create an SSH key</a>')}</section></div>
-      ${summary(plans, (x) => [['Running time', x.weekly_hours ? `${x.weekly_hours} hours per week` : 'Not limited'], ['Files deleted', `${keep} days after the term`]],
+      ${summary(plans, (x) => [['Running time', x.weekly_hours ? `${x.weekly_hours} hours per week` : 'Not limited'], ...(d.linuxSleepMinutes ? [['Automatic pause', `${sleep(d.linuxSleepMinutes)} without activity`] as [string, string]] : []), ['Files deleted', `${keep} days after the term`]],
     (x) => (hasFree && !x.display_tokens_per_period && g.get(x.slug) !== 'hours' ? '<button class="btn" type="button" disabled>Delete your free instance first</button><p class="fine">Only one free instance is allowed, including paused ones. <a class="link" href="/rentals">Go to My Rentals</a></p>' : button(x)),
     ['Get started with Linux Playground', '/docs#linux'])}</div></form>`
         : '<div class="note">The Linux Playground is not open yet.</div>'}`,

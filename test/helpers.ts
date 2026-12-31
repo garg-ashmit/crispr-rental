@@ -40,7 +40,7 @@ export class World {
   };
 
   async reset(startBalance = 10): Promise<void> {
-    await this.pool.query(`TRUNCATE rentals, billing_periods, usage_records, usage_cursors, rental_exports, abuse_reports, processed_events, outbox, queue_entries, running_hours, sessions, login_flows,
+    await this.pool.query(`TRUNCATE rentals, billing_periods, usage_records, usage_cursors, rental_exports, abuse_reports, processed_events, outbox, queue_entries, running_hours, app_limits, sessions, login_flows,
       ledger_stub.holds, ledger_stub.entries, backend_stub.rentals, backend_stub.runs CASCADE`);
     await this.pool.query(`UPDATE controls SET paused = false, reason = ''`);
     // Plans of the first version are still under contract for whoever rents them, so the tests of their terms stay.

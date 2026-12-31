@@ -187,7 +187,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     return send(reply, {
       // A page that reloads would throw away what is being typed, so with another rental open it stands still.
       title: 'My Rentals', viewer: v, active: 'mine', refresh: (all.some(busy) || queue.some((e) => e.state === 'offered' && e.backend === 'hosting')) && (!open || busy(open)) ? 5 : !open && queue.some((e) => e.state === 'waiting') ? 30 : undefined, body: `
-      <div class="head"><div><h1 class="t">My Rentals</h1><p class="lead">Your active services, recent services and their usage.</p></div><div class="state">${live.length} of ${rentals.k.s.limits.maxActivePerUser} in use</div></div>
+      <div class="head"><div><h1 class="t">My Rentals</h1><p class="lead">Your active services, recent services and their usage.</p></div><div class="state">${live.length} of ${(await rentals.limits()).maxActivePerUser} in use</div></div>
       ${notice(req)}${stubBanner()}
       <section class="blk"><h2 class="s">Active</h2><div class="list">${rows.join('') + waiting.join('') || '<div class="empty"><p>You have no active rentals.</p><a class="btn pri" href="/hosting">Deploy a website</a></div>'}</div></section>
       <section class="blk"><h2 class="s">Ended in the last ${keep}</h2><p class="subl">${rentals.exports.on ? 'Backups are' : 'Data is'} kept for ${keep} after the term. Restart a service to continue where you stopped, or delete it now.</p><div class="list">${past.join('') || `<div class="empty"><p>Nothing here. Ended services appear for ${keep}.</p></div>`}</div></section>

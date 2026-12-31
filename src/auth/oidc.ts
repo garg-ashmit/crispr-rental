@@ -14,6 +14,8 @@ export interface Session {
   roles: string[];
   mfa: boolean;
   csrf: string;
+  /** When the person last proved who they are. */
+  auth_at: Date | null;
   id_token: string | null;
   /** Lives about 10 minutes and is not renewed; undefined afterwards. */
   access_token: string | null;
@@ -24,6 +26,8 @@ export interface Person {
   sub: string;
   roles: string[];
   mfa: boolean;
+  /** Seconds since 1970: when they signed in, when the token says so. */
+  authTime?: number;
 }
 
 interface Discovery {
@@ -96,7 +100,7 @@ export class Oidc {
     try {
       await this.discovery();
       const { payload } = await jwtVerify(token, this.keys!, { issuer: this.o.issuer, audience: this.o.audience ?? 'urn:crisper:api', algorithms: ['ES256'], requiredClaims: ['sub', 'exp'] });
-      return { sub: payload.sub!, roles: strings(payload.roles), mfa: payload.acr === MFA };
+      return { sub: payload.sub!, roles: strings(payload.roles), mfa: payload.acr === MFA, authTime: typeof payload.auth_time === 'number' ? payload.auth_time : undefined };
     } catch (e) {
       // The login server being down is not the caller's fault.
       if (!(e instanceof errors.JOSEError) || e instanceof errors.JWKSTimeout || e.code === 'ERR_JOSE_GENERIC') throw new HttpProblem(503, 'identity_unavailable', 'The token cannot be checked right now');
@@ -104,8 +108,23 @@ export class Oidc {
     }
   }
 
+  /** Checks the token of another service: its name, what it may do and for whom the token was made. */
+  async service(authorization: string | undefined, o: { audience: string; scope: string; client: string }): Promise<void> {
+    const token = /^Bearer ([\w.~+/-]+=*)$/i.exec(authorization ?? '')?.[1];
+    if (!token) throw new HttpProblem(401, 'unauthorized', 'Bearer token required');
+    let payload: Record<string, unknown>;
+    try {
+      await this.discovery();
+      ({ payload } = await jwtVerify(token, this.keys!, { issuer: this.o.issuer, audience: o.audience, algorithms: ['ES256'], requiredClaims: ['exp'] }));
+    } catch (e) {
+      if (!(e instanceof errors.JOSEError) || e instanceof errors.JWKSTimeout || e.code === 'ERR_JOSE_GENERIC') throw new HttpProblem(503, 'identity_unavailable', 'The token cannot be checked right now');
+      throw new HttpProblem(401, 'invalid_token', 'The token is invalid or expired');
+    }
+    if (!String(payload.scope ?? '').split(' ').includes(o.scope) || String(payload.client_id ?? payload.azp ?? '') !== o.client) throw new HttpProblem(403, 'forbidden', 'This client may not ask here');
+  }
+
   /** Start a sign-in: returns the URL to redirect the browser to. */
-  async begin(returnTo: string): Promise<string> {
+  async begin(returnTo: string, fresh = false): Promise<string> {
     const d = await this.discovery();
     const state = b64u(randomBytes(24));
     const verifier = b64u(randomBytes(32));
@@ -116,7 +135,7 @@ export class Oidc {
     const u = new URL(d.authorization_endpoint);
     u.search = new URLSearchParams({
       client_id: this.o.clientId, response_type: 'code', redirect_uri: this.o.redirectUri, scope: this.o.scopes, state, nonce,
-      code_challenge: b64u(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256',
+      code_challenge: b64u(createHash('sha256').update(verifier).digest()), code_challenge_method: 'S256', ...(fresh ? { max_age: '0' } : {}),
     }).toString();
     return u.toString();
   }
@@ -151,10 +170,10 @@ export class Oidc {
     }
     const sessionId = b64u(randomBytes(32));
     await this.pool.query(
-      `INSERT INTO sessions (id_hash, sub, email, name, roles, mfa, csrf, id_token, expires_at, access_token, access_expires_at)
-       VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now() + make_interval(hours => $9), $10, now() + make_interval(secs => $11))`,
+      `INSERT INTO sessions (id_hash, sub, email, name, roles, mfa, csrf, id_token, expires_at, access_token, access_expires_at, auth_at)
+       VALUES ($1,$2,$3,$4,$5,$6,$7,$8, now() + make_interval(hours => $9), $10, now() + make_interval(secs => $11), to_timestamp($12))`,
       [hashId(sessionId), String(claims.sub), typeof claims.email === 'string' ? claims.email : null, typeof claims.name === 'string' ? claims.name : null,
-        strings(roles), claims.acr === MFA, b64u(randomBytes(24)), tok.id_token, this.o.sessionHours ?? 8, tok.access_token ?? null, Number(tok.expires_in ?? 0) - 10]);
+        strings(roles), claims.acr === MFA, b64u(randomBytes(24)), tok.id_token, this.o.sessionHours ?? 8, tok.access_token ?? null, Number(tok.expires_in ?? 0) - 10, typeof claims.auth_time === 'number' ? claims.auth_time : null]);
     await this.pool.query('DELETE FROM sessions WHERE expires_at < now()');
     const word = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
     await this.o.onPerson?.(String(claims.sub), word(claims.name), word(claims.real_name)).catch(() => undefined);
@@ -164,7 +183,7 @@ export class Oidc {
   async session(sessionId: string | undefined): Promise<Session | undefined> {
     if (!sessionId || sessionId.length > 100) return undefined;
     const { rows } = await this.pool.query<Session>(
-      `SELECT sub, email, name, roles, mfa, csrf, id_token, CASE WHEN access_expires_at > now() THEN access_token END AS access_token
+      `SELECT sub, email, name, roles, mfa, csrf, auth_at, id_token, CASE WHEN access_expires_at > now() THEN access_token END AS access_token
          FROM sessions WHERE id_hash = $1 AND expires_at > now()`, [hashId(sessionId)]);
     return rows[0];
   }

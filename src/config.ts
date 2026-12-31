@@ -67,6 +67,11 @@ export interface Config {
   appsDomain: string;
   templateUrl?: string;
   gamesUrl?: string;
+  siteSleepMinutes?: number;
+  linuxSleepMinutes?: number;
+  dataExport: boolean;
+  /** The address players type. Unset: no page about the server. */
+  minecraftAddress?: string;
   createdBy?: string;
   repoUrl?: string;
   /** declare: make our queues ourselves. The shared broker's operator makes them; only a laptop's broker needs it. */
@@ -228,12 +233,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     weekTz: env.WEEK_TZ || 'Asia/Kolkata',
     templateUrl: /^https:\/\//.test(env.STATIC_TEMPLATE_URL ?? '') ? env.STATIC_TEMPLATE_URL : undefined,
     gamesUrl: /^https?:\/\//.test(env.GAMES_URL ?? '') ? env.GAMES_URL!.replace(/\/$/, '') : undefined,
+    siteSleepMinutes: num(env.SITE_SLEEP_MINUTES, 0) || undefined,
+    linuxSleepMinutes: num(env.LINUX_SLEEP_MINUTES, 0) || undefined,
+    dataExport: bool(env.DATA_EXPORT_ENABLED, false),
+    minecraftAddress: env.MINECRAFT_ADDRESS || undefined,
     createdBy: env.CREATED_BY || undefined,
     repoUrl: /^https:\/\//.test(env.REPO_URL ?? '') ? env.REPO_URL : undefined,
     amqp: { url: env.AMQP_URL || undefined, exchange: env.AMQP_EXCHANGE ?? 'crisper.events', dlx: env.AMQP_DLX ?? 'crisper.dlx', declare: bool(env.AMQP_DECLARE, false) },
     outboxRetentionDays: num(env.OUTBOX_RETENTION_DAYS, 7),
   };
   const bad = production ? productionProblems(config, env) : [];
+  if (config.minecraftAddress && config.backends['game-lobbies'].mode === 'off') throw new Error('MINECRAFT_ADDRESS needs BACKEND_GAME_LOBBIES_MODE: game-lobbies keeps the game accounts');
   if (bad.length) throw new Error(`refusing to start outside development:\n  - ${bad.join('\n  - ')}`);
   return config;
 }
