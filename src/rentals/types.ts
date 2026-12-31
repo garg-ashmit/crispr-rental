@@ -44,6 +44,7 @@ export interface Rental {
   stop_requested_at: Date | null; stop_request: StopRequest | null; admin_locked: boolean; env_names: string[]; claim_name: string | null;
   deletion_notices: number; backend_failed_at: Date | null; delete_requested_at: Date | null;
   kind: Kind; weekly_hours: number | null;
+  paused_at: Date | null; pause_reason: 'member' | 'hours' | 'idle' | null; running_since: Date | null; hours_week: Date | null; hours_notices: number;
   // the terms agreed when renting
   period: Period; units_per_period: number; price_per_period: number; ledger_reason: string; max_periods: number; resources: PlanObject;
   plan_name: string; plan_slug: string;
@@ -75,6 +76,8 @@ export interface Settings {
   usageKeepDays: number;
   envName: string;
   exportsBucket: string;
+  /** The time zone whose Monday starts a new week of running hours. */
+  weekTz: string;
   /** Student sites are at <name>.<appsDomain>; the same value as in hosting. */
   appsDomain: string;
   /** Campus Git's public address, when its push messages can be checked. Unset: push to deploy is not offered. */

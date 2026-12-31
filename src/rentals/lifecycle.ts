@@ -3,7 +3,8 @@ import { type BackendRental, BackendError } from '../backends/types.js';
 import { tx } from '../db.js';
 import { LedgerError } from '../ledger/client.js';
 import type { Billing } from './billing.js';
-import { emitDeletionReminder, setState } from './events.js';
+import { emitDeletionReminder, emitNotice, setState } from './events.js';
+import type { Hours } from './hours.js';
 import { deployedSpec } from './push.js';
 import type { Exports } from './exports.js';
 import { type BillingPeriod, type Core, type Rental, DAY_MS, LIVE_STATES, NEVER, audit, lockRental, periodSeconds, updateRental } from './types.js';
@@ -15,6 +16,14 @@ const LEDGER_PATIENCE_MS = DAY_MS;
 
 /** Reminders before the data is deleted, in days. */
 const REMIND_DAYS = [3, 1];
+
+/** Minutes of running time left when the member is told. */
+const HOUR_NOTICES = [60, 10];
+const PAUSED: Record<NonNullable<Rental['pause_reason']>, string> = {
+  member: 'Paused. Files are preserved.', hours: 'The running hours of this week are used. New hours are available on Monday. Files are preserved.', idle: 'Paused after a time without activity. Files are preserved.',
+};
+/** Machines by the week can be paused; everything else runs or is stopped. */
+export const pausable = (r: Rental): boolean => r.kind === 'linux' && r.period === 'week';
 
 /** A week is announced as ending on its last day, and an empty balance gets a few hours, not days. */
 const LAST_DAY_S = 86_400, WEEK_GRACE_S = 6 * 3600;
@@ -33,7 +42,7 @@ const earliest = (...t: (Date | undefined)[]): Date => new Date(Math.min(...t.fi
  *   requested -> provisioning -> active <-> expiring -> stopped -> deleted          failed: could not start; member can try again
  */
 export class Lifecycle {
-  constructor(private k: Core, private billing: Billing, private exports: Exports) {}
+  constructor(private k: Core, private billing: Billing, private exports: Exports, private hours: Hours) {}
 
   private later(ms: number): Date {
     return new Date(this.k.now().getTime() + ms);
@@ -118,7 +127,7 @@ export class Lifecycle {
       if (r.period === 'week') await this.billing.payNow(c, p);
       await audit(this.k, c, 'system', 'started', r.id);
       return setState(this.k, c, r, 'active', 'backend_running', {
-        backend_state: b.state, endpoints: b.endpoints, message: b.message, active_until: ends, started_at: r.started_at ?? now, periods_used: r.periods_used + 1,
+        backend_state: b.state, endpoints: b.endpoints, message: b.message, active_until: ends, started_at: r.started_at ?? now, running_since: now, paused_at: null, pause_reason: null, periods_used: r.periods_used + 1,
         run_first_period: r.periods_used, unbilled_seconds: 0, grace_until: null, backend_failed_at: null, backend_checked_at: now, next_check_at: now,
       });
     }
@@ -163,10 +172,18 @@ export class Lifecycle {
       const b = await this.k.backends[r.backend].get(r.id).catch((e: unknown): BackendRental | undefined => (
         isGone(e) ? { rental_id: r.id, state: 'deleted', endpoints: [], message: '' } : undefined));
       if (b?.state === 'deleted') return this.fail(c, r, 'platform_lost', 'The platform no longer has this rental. Please tell the club.');
-      if (b?.state === 'suspended') return this.end(c, r, 'platform_stopped', b.message || 'The platform stopped it. Your data is kept.');
-      if (b) await updateRental(this.k, c, r.id, { backend_state: b.state, message: b.message, backend_failed_at: b.state === 'failed' ? r.backend_failed_at ?? now : null, ...(b.endpoints.length ? { endpoints: b.endpoints } : {}), backend_checked_at: now });
+      if (b?.state === 'suspended' && !r.paused_at) {
+        // A machine nobody uses goes to sleep by itself. It is still rented; the member resumes it.
+        if (!pausable(r) || b.reason !== 'idle') return this.end(c, r, 'platform_stopped', b.message || 'The platform stopped it. Your data is kept.');
+        await this.markPaused(c, r, 'idle');
+      }
+      // Somebody or something started what is paused: the hours would run without anybody knowing.
+      if (b?.state === 'running' && r.paused_at) await this.k.backends[r.backend].suspend(r.id).catch(() => undefined);
+      if (b) await updateRental(this.k, c, r.id, { backend_state: b.state, ...(r.paused_at ? {} : { message: b.message }), backend_failed_at: b.state === 'failed' ? r.backend_failed_at ?? now : null, ...(b.endpoints.length ? { endpoints: b.endpoints } : {}), backend_checked_at: now });
       else await updateRental(this.k, c, r.id, { backend_checked_at: now });
     }
+
+    if (r.weekly_hours && !r.paused_at) await this.watchHours(c, r);
 
     if (this.billing.isOpen(p) && now >= this.billing.settleAt(p)) {
       await this.billing.close(c, r, p, now);
@@ -185,6 +202,31 @@ export class Lifecycle {
       }
     }
     await updateRental(this.k, c, r.id, { next_check_at: now < warnAt ? earliest(this.nextCheck(p), warnAt) : this.nextCheck(p) });
+  }
+
+  /** Two notices, and a pause when the hours of the week are used up. Nothing is deleted. */
+  private async watchHours(c: pg.PoolClient, r: Rental): Promise<void> {
+    const left = await this.hours.left(c, r);
+    if (left === undefined) return;
+    if (left <= 0) return this.pause(c, r, 'hours').catch((e: unknown) => this.k.log.warn({ rental_id: r.id, err: (e as Error).message }, 'pause failed, will retry'));
+    const week = this.hours.week();
+    const sent = r.hours_week?.getTime() === week.getTime() ? r.hours_notices : 0;
+    const due = HOUR_NOTICES.filter((m) => left <= m * 60).length;
+    if (due <= sent) return;
+    await emitNotice(this.k, c, r, 'expiring', `hours_${HOUR_NOTICES[due - 1]}_left`);
+    await updateRental(this.k, c, r.id, { hours_week: week, hours_notices: due });
+  }
+
+  /** Stops the machine and keeps the rental. Throws when the platform does not do it. */
+  async pause(c: pg.PoolClient, r: Rental, reason: NonNullable<Rental['pause_reason']>, actor = 'system'): Promise<void> {
+    await this.k.backends[r.backend].suspend(r.id);
+    await this.markPaused(c, r, reason, actor);
+  }
+
+  private async markPaused(c: pg.PoolClient, r: Rental, reason: NonNullable<Rental['pause_reason']>, actor = 'system'): Promise<void> {
+    r.paused_at = this.k.now();
+    await updateRental(this.k, c, r.id, { paused_at: r.paused_at, pause_reason: reason, running_since: null, backend_state: 'suspended', backend_failed_at: null, message: PAUSED[reason] });
+    await audit(this.k, c, actor, 'pause', r.id, { reason });
   }
 
   private nextCheck(p: BillingPeriod): Date {
@@ -237,7 +279,7 @@ export class Lifecycle {
     const keep = locked ? null : this.later((r.started_at ? this.k.s.stoppedKeepDays : this.k.s.failedKeepDays) * DAY_MS);
     await setState(this.k, c, r, 'stopped', reason, {
       stop_reason: reason, stopped_by: by && by.by !== 'member' ? by.actor : null, backend_state: 'suspended', endpoints: null, message, stopped_at: this.k.now(),
-      active_until: null, grace_until: null, admin_locked: locked, delete_after: keep, deletion_notices: 0, stop_requested_at: null, stop_request: null,
+      paused_at: null, pause_reason: null, running_since: null, active_until: null, grace_until: null, admin_locked: locked, delete_after: keep, deletion_notices: 0, stop_requested_at: null, stop_request: null,
       next_check_at: this.k.now(), // idle() decides when to look again
     });
     await audit(this.k, c, by?.actor ?? 'system', by?.by === 'admin' ? 'admin_stop' : by ? 'stop' : 'expire', r.id, { reason });

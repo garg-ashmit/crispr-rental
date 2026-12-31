@@ -1,6 +1,6 @@
 import type { TokenSource } from '../oauth.js';
 import {
-  type Backend, BackendError, type BackendExport, type BackendRental, type BackendState, type BuildInfo, type Endpoint, type Game, type Image, type UsageRecord,
+  type Backend, BackendError, type Capacity, type BackendExport, type BackendRental, type BackendState, type BuildInfo, type Endpoint, type Game, type Image, type UsageRecord,
 } from './types.js';
 
 const STATES: BackendState[] = ['pending', 'running', 'suspended', 'failed', 'deleted'];
@@ -38,7 +38,7 @@ export function parseEndpoints(v: unknown): Endpoint[] {
 
 function parseRental(id: string, j: Json): BackendRental {
   if (!STATES.includes(j.state as BackendState)) throw new BackendError(502, 'bad_answer', `unknown state ${text(j.state, 40)}`);
-  return { rental_id: id, state: j.state as BackendState, endpoints: parseEndpoints(j.endpoints), message: text(j.message) };
+  return { rental_id: id, state: j.state as BackendState, endpoints: parseEndpoints(j.endpoints), message: text(j.message), ...(text(j.reason, 40) ? { reason: text(j.reason, 40) } : {}) };
 }
 
 function parseExport(j: Json): BackendExport {
@@ -62,6 +62,13 @@ export function parseImages(j: Json): Image[] {
     seen.add(id);
     return [{ id, name, note: text(i?.note, 200).trim() }];
   });
+}
+
+export function parseCapacity(j: Json): Capacity {
+  const state = text(j.state, 20);
+  if (!['normal', 'busy', 'full'].includes(state)) throw new BackendError(502, 'bad_answer', 'unreadable capacity');
+  const n = (v: unknown) => (Number.isInteger(v) && (v as number) >= 0 ? (v as number) : undefined);
+  return { state: state as Capacity['state'], used: n(j.used), total: n(j.total) || undefined };
 }
 
 const amount = (v: unknown): number => (typeof v === 'number' && Number.isFinite(v) && v > 0 ? v : 0);
@@ -147,5 +154,6 @@ export function createHttpBackend(name: string, baseUrl: string, token: TokenSou
       return (Array.isArray(j.items) ? (j.items as Json[]) : []).slice(0, 50).map((g): Game => ({ id: text(g.id, 60), name: text(g.name, 60) })).filter((g) => g.id && g.name);
     },
     images: async () => parseImages(await json('GET', '/v1/images')),
+    capacity: async () => parseCapacity(await json('GET', '/v1/capacity')),
   };
 }

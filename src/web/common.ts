@@ -29,6 +29,10 @@ const NOTICES: Record<string, string> = {
   env_lost: 'Your rental was requested, but the platform did not answer in time to take your variables. Set them again below once it is running.',
   resumed: 'The service is starting. This page updates by itself.',
   stopped: 'Deleted. The data is kept for 7 days under "Ended in the last 7 days".',
+  paused: 'Paused. Files are preserved.',
+  unpaused: 'The instance is starting.',
+  queued: 'You joined the queue. No tokens are charged while you wait. This page shows when it is your turn.',
+  left: 'Removed from the queue.',
   renewed: 'Renewed for one week. The new term begins when the current one ends.',
   extended: 'Extended. Each period is charged when it begins.',
   deleted: 'Deleted permanently.',
@@ -75,7 +79,7 @@ export const bytes = (n: number): string => {
 };
 export const span = (seconds: number): string => {
   const h = Math.floor(seconds / 3600), m = Math.floor((seconds % 3600) / 60);
-  return h >= 48 ? `${Math.floor(h / 24)} days ${h % 24} h` : h ? `${h} h ${m} min` : `${m} min`;
+  return h >= 48 ? `${Math.floor(h / 24)} days ${h % 24} h` : h ? `${h} h${m ? ` ${m} min` : ''}` : `${m} min`;
 };
 
 export function requireViewer(req: FastifyRequest): Viewer {

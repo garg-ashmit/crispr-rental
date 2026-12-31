@@ -16,9 +16,18 @@ export type Endpoint =
   | { kind: 'https'; url: string }
   | { kind: 'tcp' | 'udp'; host: string; port: number };
 
+/** How full a platform is. total 0 or absent: it does not say. */
+export interface Capacity {
+  state: 'normal' | 'busy' | 'full';
+  used?: number;
+  total?: number;
+}
+
 export interface BackendRental {
   rental_id: string;
   state: BackendState;
+  /** Why it is suspended: "idle" (nobody used it) or "time_over". */
+  reason?: string;
   endpoints: Endpoint[];
   message: string;
 }
@@ -107,6 +116,7 @@ export interface Backend {
   games(): Promise<Game[]>;
   /** linux-instances: the systems it really has, in display order. */
   images(): Promise<Image[]>;
+  capacity(): Promise<Capacity>;
 }
 
 /** What each backend offers beyond the common lifecycle; the portal shows only these. */

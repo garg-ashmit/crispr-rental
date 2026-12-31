@@ -59,6 +59,7 @@ export interface Config {
   eventsQueue: string;
   links: [string, string][];
   displayTz: string;
+  weekTz: string;
   appsDomain: string;
   templateUrl?: string;
   createdBy?: string;
@@ -214,6 +215,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     links: links(env.PORTAL_LINKS),
     appsDomain: appsDomain(env.APPS_DOMAIN || 'apps.example.test'),
     displayTz: env.DISPLAY_TZ || 'UTC',
+    weekTz: env.WEEK_TZ || 'Asia/Kolkata',
     templateUrl: /^https:\/\//.test(env.STATIC_TEMPLATE_URL ?? '') ? env.STATIC_TEMPLATE_URL : undefined,
     createdBy: env.CREATED_BY || undefined,
     repoUrl: /^https:\/\//.test(env.REPO_URL ?? '') ? env.REPO_URL : undefined,

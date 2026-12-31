@@ -62,7 +62,7 @@ const rentals = new Rentals({
     tokenExemptRoles: config.tokenExemptRoles, limits: config.limits, expiringFraction: config.expiringFraction, graceFraction: config.graceFraction,
     provisionTimeoutSeconds: config.provisionTimeoutSeconds, rentalsPaused: config.rentalsPaused, stoppedKeepDays: config.stoppedKeepDays,
     failedKeepDays: config.failedKeepDays, autoExport: config.autoExport, usageKeepDays: config.usageKeepDays, envName: config.envName, appsDomain: config.appsDomain,
-    exportsBucket: config.s3?.exportsBucket ?? 'exports', pushFrom: config.push?.gitUrl,
+    weekTz: config.weekTz, exportsBucket: config.s3?.exportsBucket ?? 'exports', pushFrom: config.push?.gitUrl,
   },
 });
 
@@ -84,6 +84,7 @@ const loops = [
     await rentals.billing.settleDue();
     await rentals.exports.poll();
     await rentals.push.pass();
+    await rentals.advanceQueue();
   }, config.lifecycleIntervalMs, failed('lifecycle pass')),
   startLoop(() => rentals.metering.pass(), config.meteringIntervalMs, failed('metering pass')),
 ];

@@ -3,7 +3,9 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { FEATURES } from '../backends/types.js';
 import { HttpProblem } from '../problem.js';
 import { EXPORT_DAYS } from '../rentals/exports.js';
-import { KEEP_COPY, type Rental, bookable } from '../rentals/service.js';
+import { pausable } from '../rentals/lifecycle.js';
+import type { QueueEntry } from '../rentals/places.js';
+import { KEEP_COPY, type Kind, type Rental, bookable } from '../rentals/service.js';
 import {
   KIND_LABEL, type PageDeps, type Viewer, back, body, bytes, checkCsrf, csrf, endpointsHtml, endpointsOf, helpers, notice, plural, reasonText, requireViewer, resources, send, shortName, siteOpensLater, siteUrl, span, status,
   planSize, tokensPerWeek, user,
@@ -30,19 +32,38 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     const line = (tone: string, text: string, more = '') => `<span class="dotc ${tone}">${text}</span><span>${more}</span>`;
     if (r.stop_requested_at || r.delete_requested) return line('off', 'Stopping', esc(r.message ?? ''));
     if (r.state === 'requested' || r.state === 'provisioning') return line('y', r.backend === 'hosting' ? 'Being deployed' : 'Starting', esc(r.message ?? ''));
+    if (r.paused_at) return line('off', 'Paused', r.pause_reason === 'hours' ? 'New hours on Monday' : 'Files are preserved');
     if (r.backend_state === 'failed') return line('r', 'Failed', esc(r.message ?? ''));
     if (r.backend_state === 'pending') return line('y', 'Starting', esc(r.message ?? ''));
     return line('g', 'Active', r.started_at ? `Since ${shortDay(r.started_at)}` : '');
   };
 
   /** Two short lines: the term and its price. */
-  const term = (r: Rental): string => {
+  const term = (r: Rental, left?: number): string => {
+    if (left !== undefined && running(r) && !rentals.renewable(r)) return `<span>${left ? span(left) : 'No hours'} left</span><span>this week</span>`;
     const price = r.token_exempt || !r.price_per_period ? 'Free' : r.period === 'week' ? tokensPerWeek(r.price_per_period) : `${plural(r.price_per_period, 'token')} per ${esc(r.period)}`;
     if (!running(r) || !r.active_until) return `<span>${r.period === 'week' ? 'Term: 1 week' : ''}</span><span>${price}</span>`;
     if (r.grace_until) return `<span><b>Not enough tokens</b></span><span>Stops ${until(r.grace_until)}</span>`;
     const ahead = r.periods_planned - r.periods_used;
     const end = new Date(r.active_until.getTime() + ahead * ({ hour: 3600_000, day: 86_400_000, week: 604_800_000 })[r.period]);
     return `<span>${ahead > 0 && r.period === 'week' ? 'Renewed until' : today(end) ? 'Ends' : r.token_exempt || !r.price_per_period ? 'Runs until' : 'Paid until'} ${until(end)}</span><span>${price}</span>`;
+  };
+
+  const pauseButton = (r: Rental, v: Viewer): string => (pausable(r) && running(r) && !r.stop_requested_at && !r.delete_requested
+    ? post(r, v, r.paused_at ? 'unpause' : 'pause', `<button class="btn sm${r.paused_at ? ' pri' : ''}" type="submit">${r.paused_at ? 'Resume' : 'Pause'}</button>`) : '');
+  const queued = async (e: QueueEntry, v: Viewer): Promise<string> => {
+    const form = (what: string, inner: string) => `<form method="post" action="/queue/${esc(e.id)}/${what}">${csrf(v)}${inner}</form>`;
+    const name = e.rental_id ? `${esc(e.label)}` : esc(e.label);
+    const service = `${KIND_LABEL[(e.input.kind as Kind | undefined) ?? (e.backend === 'linux-instances' ? 'linux' : 'website')]}${e.rental_id ? ', waiting to resume' : ''}`;
+    const row = (tone: string, a: string, b: string, c: string, acts: string) => `<div class="item"><div class="rent"><div><b>${name}</b><span>${service}</span></div><div><span class="dotc ${tone}">${a}</span><span>${b}</span></div><div>${c}</div><div></div><div class="acts">${acts}</div></div></div>`;
+    if (e.state === 'offered') {
+      return e.backend === 'linux-instances' ? row('g', 'Your turn', `Start before ${time(e.expires_at!)}`, '<span>The place is reserved for you</span>', `${form('start', '<button class="btn sm pri" type="submit">Start now</button>')}${form('leave', '<button class="btn sm" type="submit">Leave</button>')}`)
+        : row('y', 'Starting', 'It is your turn', '', '');
+    }
+    if (e.state !== 'waiting') return row('r', e.state === 'missed' ? 'Turn missed' : 'Not started', esc(e.message), '<span>You may order again</span>', form('leave', '<button class="btn sm" type="submit">Remove</button>'));
+    const ahead = await rentals.places.ahead(e);
+    const at = e.backend === 'linux-instances' ? await rentals.expectedAt(ahead) : undefined;
+    return row('y', 'Queued', ahead ? `${ahead} ahead of you` : 'You are next', `<span>${at ? `Estimated time: ${today(at) ? time(at) : `${day(at)}, ${time(at)}`}` : 'No tokens are charged while you wait'}</span>`, form('leave', '<button class="btn sm" type="submit">Leave the queue</button>'));
   };
 
   const openButton = (r: Rental): string => (r.backend === 'hosting' && running(r) && !siteOpensLater(r) && !r.stop_requested_at
@@ -57,10 +78,11 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
 
   const linuxLog = async (r: Rental): Promise<string> => {
     const words: Record<string, string> = {
-      rent: 'order accepted', started: `system started, ${r.label}`, resume: 'started again', restart: 'restarted', stop: 'stopped, files preserved', expire: 'term ended', admin_stop: 'stopped by an administrator', renewed: 'term renewed', extend: 'renewed', export: 'archive requested',
+      rent: 'order accepted', started: `system started, ${r.label}`, resume: 'started again', restart: 'restarted', stop: 'stopped, files preserved', expire: 'term ended', admin_stop: 'stopped by an administrator', renewed: 'term renewed', pause: 'paused, files preserved', unpause: 'resumed', extend: 'renewed', export: 'archive requested',
     };
     const list = (await rentals.admin.auditLog(100, r.id)).filter((a) => words[a.action]).reverse();
-    return list.map((a) => `<em>${shortDay(a.created_at)} ${seconds(a.created_at)}</em> ${esc(words[a.action])}`).join('\n');
+    const idle = (a: (typeof list)[number]) => (a.action === 'pause' && a.detail.reason === 'idle' ? 'no activity, paused, files preserved' : a.action === 'pause' && a.detail.reason === 'hours' ? 'weekly hours used, paused, files preserved' : words[a.action]);
+    return list.map((a) => `<em>${shortDay(a.created_at)} ${seconds(a.created_at)}</em> ${esc(idle(a))}`).join('\n');
   };
   const siteLog = async (r: Rental, v: Viewer): Promise<string> => {
     const say = (e: unknown) => (e instanceof HttpProblem ? e.detail ?? e.title : 'The platform did not answer.');
@@ -77,14 +99,14 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     const up = running(r) || r.state === 'provisioning';
     const quiet = !r.stop_requested_at && !r.delete_requested;
     const [push, log] = await Promise.all([rentals.push.get(r.id), r.backend === 'hosting' ? siteLog(r, v) : linuxLog(r)]);
-    const ssh = endpointsOf(r).find((e) => e.kind === 'ssh');
+    const ssh = r.paused_at ? undefined : endpointsOf(r).find((e) => e.kind === 'ssh');
     const more = bookable(r);
     const buttons = !quiet ? '' : [
       rentals.renewable(r) ? post(r, v, 'renew', `<input type="hidden" name="request_id" value="${randomUUID()}"><button class="btn sm pri" type="submit">Renew for one week</button>`) : '',
       r.period !== 'week' && running(r) && more > 0 ? post(r, v, 'extend', `<input type="hidden" name="request_id" value="${randomUUID()}"><input type="hidden" name="periods" value="1"><button class="btn sm" type="submit">Extend by one ${esc(r.period)}</button>`) : '',
       ssh?.kind === 'ssh' ? `<button class="btn sm nojs-hide" type="button" data-copy="${esc(ssh.command)}" data-said="SSH command copied">Copy SSH command</button>` : '',
       f.source && up && r.spec.git_url ? post(r, v, 'rebuild', '<button class="btn sm" type="submit">Redeploy</button>') : '',
-      f.restart && up ? post(r, v, 'restart', '<button class="btn sm" type="submit">Restart</button>') : '',
+      f.restart && up && !r.paused_at ? post(r, v, 'restart', '<button class="btn sm" type="submit">Restart</button>') : '',
       deleteDialog(r, v),
     ].join('');
     const url = siteUrl(r);
@@ -116,23 +138,24 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
   app.get<{ Querystring: { open?: string } }>('/rentals', async (req, reply) => {
     const v = req.viewer;
     if (!v) return reply.redirect(`/login?return_to=${encodeURIComponent('/rentals')}`, 303);
-    const [all, history] = await Promise.all([rentals.mine(v.sub), rentals.history(v.sub)]);
+    const [all, history, queue] = await Promise.all([rentals.mine(v.sub), rentals.history(v.sub), rentals.places.entry(v.sub)]);
+    const waiting = await Promise.all(queue.map((e) => queued(e, v)));
     const live = all.filter((r) => rentals.isLive(r)).reverse();
     const past = all.filter((r) => r.state === 'stopped' || r.state === 'failed');
     const gone = history.filter((r) => r.state === 'deleted');
     const open = live.find((r) => r.id === req.query.open);
     const rows = await Promise.all(live.map(async (r) => {
       const o = r === open;
-      return `<div class="item" id="r-${esc(r.id)}"><div class="rent"><div><b>${esc(shortName(r))}</b><span>${kindPlan(r)}</span></div><div>${doing(r)}</div><div>${term(r)}</div><div></div>
-        <div class="acts">${openButton(r)}<a class="btn sm${rentals.renewable(r) ? ' pri' : ''}" href="/rentals${o ? '' : `?open=${esc(r.id)}`}#r-${esc(r.id)}" aria-expanded="${o}">${o ? 'Close' : rentals.renewable(r) ? 'Renew' : 'Manage'}</a></div></div>${o ? await manage(r, v) : ''}</div>`;
+      return `<div class="item" id="r-${esc(r.id)}"><div class="rent"><div><b>${esc(shortName(r))}</b><span>${kindPlan(r)}</span></div><div>${doing(r)}</div><div>${term(r, await rentals.hours.left(rentals.k.pool, r))}</div><div></div>
+        <div class="acts">${openButton(r)}${pauseButton(r, v)}<a class="btn sm${rentals.renewable(r) ? ' pri' : ''}" href="/rentals${o ? '' : `?open=${esc(r.id)}`}#r-${esc(r.id)}" aria-expanded="${o}">${o ? 'Close' : rentals.renewable(r) ? 'Renew' : 'Manage'}</a></div></div>${o ? await manage(r, v) : ''}</div>`;
     }));
     const keep = plural(rentals.k.s.stoppedKeepDays, 'day');
     return send(reply, {
       // A page that reloads would throw away what is being typed, so with another rental open it stands still.
-      title: 'My Rentals', viewer: v, active: 'mine', refresh: all.some(busy) && (!open || busy(open)) ? 5 : undefined, body: `
+      title: 'My Rentals', viewer: v, active: 'mine', refresh: (all.some(busy) || queue.some((e) => e.state === 'offered' && e.backend === 'hosting')) && (!open || busy(open)) ? 5 : !open && queue.some((e) => e.state === 'waiting') ? 30 : undefined, body: `
       <div class="head"><div><h1 class="t">My Rentals</h1><p class="lead">Your active services, recent services and their usage.</p></div><div class="state">${live.length} of ${rentals.k.s.limits.maxActivePerUser} in use</div></div>
       ${notice(req)}${stubBanner()}
-      <section class="blk"><h2 class="s">Active</h2><div class="list">${rows.join('') || '<div class="empty"><p>You have no active rentals.</p><a class="btn pri" href="/hosting">Deploy a website</a></div>'}</div></section>
+      <section class="blk"><h2 class="s">Active</h2><div class="list">${rows.join('') + waiting.join('') || '<div class="empty"><p>You have no active rentals.</p><a class="btn pri" href="/hosting">Deploy a website</a></div>'}</div></section>
       <section class="blk"><h2 class="s">Ended in the last ${keep}</h2><p class="subl">Data is kept for ${keep} after the term. Restart a service to continue where you stopped, or delete it now.</p><div class="list">${past.map((r) => ended(r, v)).join('') || `<div class="empty"><p>Nothing here. Ended services appear for ${keep}.</p></div>`}</div></section>
       <details class="dd"><summary>Show history</summary><div>${gone.length ? `<table class="hist"><tr><th>Name</th><th>Service</th><th class="h">Period</th><th>Spent</th></tr>${gone.map((r) => `<tr><td><b>${esc(r.backend === 'hosting' ? r.label.split('.')[0] : r.label)}</b></td><td>${kindPlan(r)}</td><td class="h">${shortDay(r.started_at)} to ${shortDay(r.stopped_at ?? r.deleted_at)}</td><td>${r.spent ? plural(Math.round(r.spent), 'token') : 'Free'}</td></tr>`).join('')}</table>` : '<p style="margin:0">No earlier services.</p>'}</div></details>`,
     });
@@ -165,11 +188,27 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
       const v = checkCsrf(req);
       await fn(v, req.params.id, body(req));
       const id = encodeURIComponent(req.params.id);
-      return reply.redirect(note === 'stopped' || note === 'deleted' ? `/rentals?notice=${note}` : `/rentals?open=${id}&notice=${note}#r-${id}`, 303);
+      return reply.redirect(['stopped', 'deleted', 'paused'].includes(note) ? `/rentals?notice=${note}` : `/rentals?open=${id}&notice=${note}#r-${id}`, 303);
     });
   act('stop', 'stopped', (v, id) => d.rentals.stop(user(v), id));
   act('resume', 'resumed', (v, id, b) => d.rentals.resume(user(v), id, b.periods));
   act('renew', 'renewed', (v, id, b) => rentals.renew(user(v), id, String(b.request_id ?? '')));
+  act('pause', 'paused', (v, id) => rentals.pause(user(v), id));
+  app.post<P>('/rentals/:id/unpause', async (req, reply) => {
+    const v = checkCsrf(req);
+    const how = await rentals.unpause(user(v), req.params.id);
+    return reply.redirect(`/rentals?notice=${how === 'queued' ? 'queued' : 'unpaused'}`, 303);
+  });
+  app.post<P>('/queue/:id/start', async (req, reply) => {
+    const v = checkCsrf(req);
+    const id = await rentals.startTurn(user(v), req.params.id);
+    return reply.redirect(`/rentals?open=${id}&notice=rented#r-${id}`, 303);
+  });
+  app.post<P>('/queue/:id/leave', async (req, reply) => {
+    const v = checkCsrf(req);
+    await rentals.places.leave(v.sub, req.params.id);
+    return reply.redirect('/rentals?notice=left', 303);
+  });
   act('extend', 'extended', (v, id, b) => d.rentals.extend(user(v), id, b.periods, String(b.request_id ?? '')));
   act('restart', 'restarted', (v, id) => d.rentals.restart(user(v), id));
   act('rebuild', 'rebuild', (v, id) => d.rentals.rebuild(user(v), id));
@@ -194,7 +233,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
 
   // ------------------------------------------------------------------------------------------------------------------ JSON API
   const view = (r: Rental) => ({
-    id: r.id, plan: r.plan_slug, kind: r.kind, backend: r.backend, state: r.state, label: r.label, message: r.message, endpoints: endpointsOf(r), paid_until: r.active_until,
+    id: r.id, plan: r.plan_slug, kind: r.kind, backend: r.backend, state: r.state, label: r.label, message: r.message, endpoints: endpointsOf(r), paid_until: r.active_until, paused_at: r.paused_at,
     periods_used: r.periods_used, periods_planned: r.periods_planned, period: r.period, delete_after: r.delete_after, created_at: r.created_at,
   });
   app.get('/v1/plans', async () => ({ items: (await d.rentals.plans()).map(({ id: _id, active: _a, sort_order: _s, ...p }) => p) }));

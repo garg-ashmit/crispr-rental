@@ -20,6 +20,12 @@ export async function emitLifecycle(k: Core, c: Q, r: Subject, state: RentalStat
   await emit(k, c, r, state, reason, deleteAfter);
 }
 
+/**
+ * Something a member should hear about although the state did not change: hours running out ("hours_60_left"), their turn in the queue ("queue_turn"),
+ * a copy that can be downloaded ("copy_ready"). Crispr One decides which of them become a notice.
+ */
+export const emitNotice = (k: Core, c: Q, r: Subject, state: RentalState, reason: string): Promise<void> => emit(k, c, r, state, reason);
+
 /** Reminder for a stopped rental: "expiring" with delete_after. The rental itself stays stopped. */
 export const emitDeletionReminder = (k: Core, c: Q, r: Subject, deleteAfter: Date): Promise<void> => emit(k, c, r, 'expiring', 'data_deleted_soon', deleteAfter);
 

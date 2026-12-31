@@ -12,15 +12,12 @@ const suite = url ? describe : describe.skip;
 suite('web', () => {
   const w = new World();
   let app: FastifyInstance;
-  beforeEach(async () => {
-    await w.reset();
-    const registry = new Registry();
-    app = await buildApp({
-      pool: w.pool, rentals: w.rentals, oidc: new Oidc(w.pool, { issuer: 'http://oidc.test', clientId: 'rental-service', scopes: 'openid', redirectUri: 'http://x/cb' }),
-      registry, publicUrl: 'http://localhost:18400', cookieSecure: false, ledgerMode: 'stub', backendModes: { hosting: 'stub' }, adminRequireMfa: true, logger: false,
-      issuer: 'http://oidc.test/crisper', links: [['Crispr One', 'http://one.test/'], ['Rentals', 'http://rent.test/']],
-    });
+  const make = () => buildApp({
+    pool: w.pool, rentals: w.rentals, oidc: new Oidc(w.pool, { issuer: 'http://oidc.test', clientId: 'rental-service', scopes: 'openid', redirectUri: 'http://x/cb' }),
+    registry: new Registry(), publicUrl: 'http://localhost:18400', cookieSecure: false, ledgerMode: 'stub', backendModes: { hosting: 'stub' }, adminRequireMfa: true, logger: false,
+    issuer: 'http://oidc.test/crisper', links: [['Crispr One', 'http://one.test/'], ['Rentals', 'http://rent.test/']],
   });
+  beforeEach(async () => { await w.reset(); app = await make(); });
   afterEach(() => app.close());
   afterAll(() => w.close());
 
@@ -231,6 +228,54 @@ suite('web', () => {
     expect((await s.post(`/rentals/${r.id}/renew`, { request_id: randomUUID() })).headers.location).toContain('notice=renewed');
     expect(await page()).not.toContain('Renew for one week');
     expect(await page()).toContain('Renewed until Fri, 4 Dec');
+  });
+
+  it('pauses and resumes an instance, and shows the hours that are left', async () => {
+    w.clock = new Date('2026-11-23T00:00:00Z');
+    const r = await w.up(STUDENT, 'playground-free', LINUX);
+    const s = await signIn(STUDENT);
+    await w.pass(2.5 * 3600);
+    expect((await s.get('/rentals')).body).toMatch(/4 h \d\d min left<\/span><span>this week/);
+    expect((await s.get('/linux')).body).toMatch(/Free hours this week: 4 h \d\d min of 7 hours remaining/);
+    expect((await s.post(`/rentals/${r.id}/pause`)).headers.location).toBe('/rentals?notice=paused');
+    const page = (await s.get(`/rentals?open=${r.id}`)).body;
+    expect(page).toMatch(/Paused<\/span><span>Files are preserved[^]*>Resume</);
+    expect(page).toContain('paused, files preserved');
+    expect(page).not.toContain('Copy SSH command');
+    expect((await s.post(`/rentals/${r.id}/unpause`)).headers.location).toBe('/rentals?notice=unpaused');
+    await w.pool.query(`UPDATE running_hours SET seconds = 7 * 3600`);
+    await w.rentals.stop(STUDENT, r.id);
+    const used = (await s.get('/linux')).body;
+    expect(used).toContain('0 of 7 hours remaining');
+    expect(used).toMatch(/id="p-playground-free"[^>]* disabled>[^]*weekly hours used/);
+    expect(used).toMatch(/id="p-playground-small"[^>]* checked>/);
+  });
+
+  it('says how full it is, and takes orders into the queue', async () => {
+    const s = await signIn(STUDENT);
+    expect((await s.get('/linux')).body).toContain('15 of 15 instances available');
+    w.backends.hosting.capacity = async () => ({ state: 'busy' });
+    w.build(); await app.close();
+    app = await make();
+    const busy = (await (await signIn(STUDENT)).get('/hosting')).body;
+    expect(busy).toContain('The server is under high load.');
+    expect(busy).toMatch(/id="p-host-small"[^>]* disabled>[^]*high server load/);
+    expect((await s.post('/hosting', order())).statusCode).toBe(409);
+    await w.pool.query(`UPDATE service_places SET places = 0 WHERE backend = 'linux-instances'`);
+    const full = (await s.get('/linux')).body;
+    expect(full).toContain('name="join" value="1">Join the queue</button><p class="fine">Nobody is ahead of you.');
+    const f = { plan: 'playground-small', image: 'debian-12', ssh_public_key: LINUX.ssh_public_key, request_id: randomUUID() };
+    expect((await s.post('/linux', f)).body).toContain('You may join the queue.');
+    expect((await s.post('/linux', { ...f, join: '1' })).headers.location).toBe('/rentals?notice=queued');
+    expect((await s.get('/rentals')).body).toMatch(/Debian 12<\/b>[^]*Queued<\/span><span>You are next/);
+    expect((await s.get('/linux')).body).toContain('You are in the queue');
+    await w.pool.query(`UPDATE service_places SET places = 15 WHERE backend = 'linux-instances'`);
+    await w.rentals.advanceQueue();
+    const mine = (await s.get('/rentals')).body;
+    const start = /action="(\/queue\/[^"]+\/start)"/.exec(mine)![1]!;
+    expect((await (await signIn(OTHER)).post(start)).statusCode).toBe(404);
+    expect((await s.post(start)).headers.location).toContain('notice=rented');
+    expect((await w.rentals.mine(STUDENT.sub)).length).toBe(1);
   });
 
   it('keeps admin screens and actions behind the role and the second factor', async () => {

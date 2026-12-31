@@ -1,5 +1,6 @@
 import { tx } from '../db.js';
 import { BACKENDS, type BackendName } from '../config.js';
+import type { Hours } from './hours.js';
 import { type Core, DAY_MS, LIVE_STATES, UUID } from './types.js';
 
 /**
@@ -7,7 +8,7 @@ import { type Core, DAY_MS, LIVE_STATES, UUID } from './types.js';
  * so nothing is missed or counted twice, whatever our own clock says.
  */
 export class Metering {
-  constructor(private k: Core) {}
+  constructor(private k: Core, private hours: Hours) {}
 
   async pass(): Promise<void> {
     for (const b of BACKENDS) {
@@ -44,6 +45,8 @@ export class Metering {
         // More than the window is long cannot be true: a faulty backend must not make students pay.
         const seconds = Math.min(seconds_running, Math.ceil((u.until.getTime() - cur.until.getTime()) / 1000));
         await c.query('UPDATE rentals SET unbilled_seconds = unbilled_seconds + $2 WHERE id = $1 AND state = ANY($3)', [rental_id, seconds, LIVE_STATES]);
+        const limited = (await c.query<{ id: string; owner_sub: string; price_per_period: number }>('SELECT id, owner_sub, price_per_period FROM rentals WHERE id = $1 AND weekly_hours IS NOT NULL', [rental_id])).rows[0];
+        if (limited) await this.hours.add(c, limited, cur.until, u.until, seconds);
       }
       await c.query('UPDATE usage_cursors SET until = $2, last_ok_at = $3, last_error = NULL, updated_at = $3 WHERE backend = $1', [backend, u.until, now()]);
       return n;

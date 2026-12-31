@@ -45,6 +45,7 @@ SETTINGS   deploy/.env; every name with its default is in deploy/docker-compose.
   BIND_ADDR                     10.0.0.21                                the server's internal address, where the proxy reaches it; unset: 127.0.0.1
   SUBNET                        10.90.6.0/24                             the project's own Docker network; must not collide with a network the server already uses
   DISPLAY_TZ                    UTC                                      time zone of the times on the pages, e.g. Europe/Berlin
+  WEEK_TZ                       Asia/Kolkata                             time zone whose Monday, 00:00, starts a new week of running hours
   PUBLIC_URL (!)                https://rentals.example.org              as people type it
   OIDC_ISSUER (!)               https://one.example.org                  as people type it; must equal "iss" in the tokens
   IDENTITY_URL (!)              http://10.0.0.20:18080                   where this server reaches Crispr One

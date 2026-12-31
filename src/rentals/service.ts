@@ -1,20 +1,22 @@
 import { Counter, Gauge, type Registry } from 'prom-client';
 import type pg from 'pg';
 import { type Backend, BackendError, type BuildInfo, FEATURES, type Game, type Image } from '../backends/types.js';
-import type { BackendName } from '../config.js';
+import { BACKENDS, type BackendName } from '../config.js';
 import { type Db, tx } from '../db.js';
 import { type Ledger, LedgerError } from '../ledger/client.js';
 import { HttpProblem } from '../problem.js';
 import type { S3Settings } from '../storage/presign.js';
 import { Admin } from './admin.js';
 import { Billing } from './billing.js';
-import { emitLifecycle, setState } from './events.js';
+import { emitLifecycle, emitNotice, setState } from './events.js';
 import { Exports } from './exports.js';
 import { Lifecycle } from './lifecycle.js';
 import { Metering } from './metering.js';
 import { PushDeploys } from './push.js';
 import { FALLBACK_IMAGES, buildSpec, nameProblem, parseEnvLines, parseImage, parseSource } from './spec.js';
-import { lastPart } from './lifecycle.js';
+import { lastPart, pausable } from './lifecycle.js';
+import { Hours } from './hours.js';
+import { Places, type QueueEntry, TURN_MINUTES } from './places.js';
 import {
   type BillingPeriod, type Core, type Kind, type Log, type Plan, type Rental, type Settings, type StopRequest, type User,
   ALL_STATES, LIVE_STATES, PERIOD_SECONDS, RENTAL_SELECT, UUID, audit, bookable, lockRental, updateRental,
@@ -57,6 +59,8 @@ export class Rentals {
   readonly metering: Metering;
   readonly admin: Admin;
   readonly push: PushDeploys;
+  readonly hours: Hours;
+  readonly places: Places;
 
   constructor(o: {
     pool: Db; lockPool: Db; ledger: Ledger; backends: Record<BackendName, Backend>; settings: Settings; registry: Registry; s3?: S3Settings;
@@ -70,8 +74,10 @@ export class Rentals {
     };
     this.billing = new Billing(this.k);
     this.exports = new Exports(this.k, o.s3);
-    this.lifecycle = new Lifecycle(this.k, this.billing, this.exports);
-    this.metering = new Metering(this.k);
+    this.hours = new Hours(this.k);
+    this.places = new Places(this.k);
+    this.lifecycle = new Lifecycle(this.k, this.billing, this.exports, this.hours);
+    this.metering = new Metering(this.k, this.hours);
     this.admin = new Admin(this.k, this.lifecycle);
     this.push = new PushDeploys(this.k);
 
@@ -166,6 +172,12 @@ export class Rentals {
   }
 
   // ------------------------------------------------------------------------------------------------------------------ reading
+  /** Free running time a person has left this week, with the machine that runs right now. */
+  async freeHours(sub: string, weeklyHours: number): Promise<number> {
+    const r = (await this.k.pool.query<Rental>(`${RENTAL_SELECT} WHERE r.owner_sub = $1 AND r.kind = 'linux' AND r.period = 'week' AND r.price_per_period = 0 AND r.state IN ('active', 'expiring')`, [sub])).rows[0];
+    return (r && (await this.hours.left(this.k.pool, r))) ?? this.hours.freeLeft(this.k.pool, sub, weeklyHours);
+  }
+
   /** Uses a place, also while it is paused. */
   isLive(r: Rental): boolean {
     return LIVE_STATES.includes(r.state);
@@ -245,6 +257,18 @@ export class Rentals {
     }
   }
 
+  /** A place of the service, or the reason why not. Called inside the transaction that then uses it. */
+  private async takePlace(c: pg.PoolClient, sub: string, backend: BackendName, free: boolean, o: { freeHours?: number; paidAlready?: boolean } = {}): Promise<void> {
+    const { freeHours } = o;
+    if (freeHours && (await this.hours.freeLeft(c, sub, freeHours)) <= 0) throw new HttpProblem(409, 'hours_used', 'Weekly free hours used', 'New hours are available on Monday. You can also choose a paid plan.');
+    await this.places.lock(c, backend);
+    const turn = (await c.query<{ id: string }>(`SELECT id FROM queue_entries WHERE owner_sub = $1 AND backend = $2 AND state = 'offered' AND expires_at > $3 FOR UPDATE`, [sub, backend, this.k.now()])).rows[0];
+    if (turn) return this.places.finish(c, turn.id, 'done');
+    const room = this.places.room(await this.places.load(backend, c, sub), free);
+    if (room === 'busy' && !o.paidAlready) throw new HttpProblem(409, 'busy', 'The server is under high load', 'Paid plans are temporarily unavailable, so no tokens are spent on reduced performance.');
+    if (room === 'full') throw new HttpProblem(409, 'full', 'All places are currently in use', 'You may join the queue. Tokens are charged only when it is your turn and your service starts.');
+  }
+
   private memberLock(c: pg.PoolClient, sub: string): Promise<unknown> {
     return c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`rental-member:${sub}`]);
   }
@@ -278,6 +302,7 @@ export class Rentals {
       await this.memberLock(c, u.sub);
       if ((await c.query('SELECT 1 FROM rentals WHERE id = $1', [id])).rowCount) return;
       await this.mayStart(c, u.sub, { backend: plan.backend, resources: plan.resources, fresh: true, free });
+      await this.takePlace(c, u.sub, plan.backend, free, free && plan.weekly_hours ? { freeHours: plan.weekly_hours } : {});
       if (claim && (await c.query('SELECT 1 FROM rentals WHERE claim_name = $1', [claim])).rowCount) throw new HttpProblem(409, 'name_taken', 'This name is taken', 'Choose another name.');
       const who = { id, owner_sub: u.sub, ledger_reason: plan.ledger_reason, units_per_period: plan.units_per_period, token_exempt: this.isExempt(u), period: plan.period, plan_name: plan.period === 'week' ? `${{ website: 'Hosting', game: 'Game server', linux: 'Linux', room: 'Game room' }[kind]}, ${plan.name}` : plan.name };
       const h = await this.billing.hold(who, 1).catch((e: unknown) => { throw e instanceof LedgerError ? ledgerProblem(e) : e; });
@@ -326,6 +351,8 @@ export class Rentals {
       const base = { ...r, periods_planned: r.periods_used, run_first_period: r.periods_used };
       const periods = this.count(periodsIn, bookable(base), r.period);
       await this.mayStart(c, u.sub, { backend: r.backend, resources: r.resources, fresh: false, free: r.period === 'week' && r.price_per_period === 0 });
+      const free = r.period === 'week' && r.price_per_period === 0;
+      await this.takePlace(c, u.sub, r.backend, free, free && r.weekly_hours ? { freeHours: r.weekly_hours } : {});
       r.token_exempt = this.isExempt(u);
       const n = ((await this.billing.current(c, id))?.n ?? 0) + 1;
       const h = await this.billing.hold(r, n).catch((e: unknown) => { throw e instanceof LedgerError ? ledgerProblem(e) : e; });
@@ -346,6 +373,143 @@ export class Rentals {
     });
   }
 
+  // ------------------------------------------------------------------------------------------------------------------ pausing
+  async pause(u: User, id: string): Promise<void> {
+    await this.owned(u, id);
+    await tx(this.k.lockPool, async (c) => {
+      const r = (await lockRental(c, id))!;
+      if (r.paused_at) return;
+      if (!pausable(r)) throw new HttpProblem(404, 'not_offered', 'Not offered for this kind of rental');
+      if ((r.state !== 'active' && r.state !== 'expiring') || r.stop_requested_at || r.delete_requested) throw new HttpProblem(409, 'not_running', 'This instance is not running');
+      await this.ask(() => this.lifecycle.pause(c, r, 'member', u.sub));
+    });
+  }
+
+  /** Runs again, if hours and a place are left. Without a place the member waits in the queue: returns "queued". */
+  async unpause(u: User, id: string): Promise<'started' | 'queued'> {
+    await this.owned(u, id);
+    try {
+      await tx(this.k.lockPool, async (c) => {
+        await this.memberLock(c, u.sub);
+        const r = (await lockRental(c, id))!;
+        if (!r.paused_at) return;
+        if ((r.state !== 'active' && r.state !== 'expiring') || r.stop_requested_at || r.delete_requested) throw new HttpProblem(409, 'not_active', 'This rental has ended');
+        if ((await this.hours.left(c, r)) === 0) throw new HttpProblem(409, 'hours_used', 'Weekly hours used', 'New hours are available on Monday.');
+        await this.takePlace(c, u.sub, r.backend, !r.price_per_period, { paidAlready: true });
+        const b = await this.ask(() => this.k.backends[r.backend].resume(id));
+        const now = this.k.now();
+        await updateRental(this.k, c, id, { paused_at: null, pause_reason: null, running_since: now, backend_state: b.state, message: b.message, backend_checked_at: null, next_check_at: now });
+        await audit(this.k, c, u.sub, 'unpause', id);
+      });
+      return 'started';
+    } catch (e) {
+      if (!(e instanceof HttpProblem && e.code === 'full')) throw e;
+      const r = await this.owned(u, id);
+      await this.places.join(this.k.pool, { backend: r.backend, owner_sub: u.sub, owner_email: null, roles: u.roles, plan_id: r.plan_id, input: {}, label: r.label, rental_id: r.id, free: !r.price_per_period });
+      return 'queued';
+    }
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------ queue
+  /** Waits for a place with this order. The values of variables cannot wait: they are not stored here. */
+  async joinQueue(u: User, planSlug: string, input: Record<string, unknown>): Promise<void> {
+    const plan = await this.plan(planSlug);
+    if (plan.period !== 'week') throw new HttpProblem(404, 'unknown_plan', 'No such plan');
+    if (Object.keys(parseEnvLines(input.env)).length) throw new HttpProblem(400, 'invalid_request', 'Please check the form', 'Environment variables are not stored while you wait. Leave them empty and add them when your service has started.');
+    const free = plan.display_tokens_per_period === 0;
+    const kind: Kind = plan.backend === 'linux-instances' ? 'linux' : input.kind === 'game' ? 'game' : 'website';
+    if (kind === 'game' && free) throw new HttpProblem(400, 'invalid_request', 'Please check the form', 'The Free plan is for websites only.');
+    const { spec, label, claim } = buildSpec(plan.backend, input, plan.backend === 'linux-instances' ? { images: await this.images(), excluded: plan.excluded_images } : {}, this.k.s.appsDomain);
+    // Only what the order needs, in the words of the form.
+    const keep = Object.fromEntries(['app', 'src', 'git_url', 'git_ref', 'root_dir', 'docker_image', 'port', 'image', 'ssh_public_key'].filter((k) => typeof input[k] === 'string' && input[k] !== '').map((k) => [k, input[k]]));
+    await tx(this.k.lockPool, async (c) => {
+      await this.memberLock(c, u.sub);
+      await this.mayStart(c, u.sub, { backend: plan.backend, resources: plan.resources, fresh: true, free });
+      if (free && plan.weekly_hours && (await this.hours.freeLeft(c, u.sub, plan.weekly_hours)) <= 0) throw new HttpProblem(409, 'hours_used', 'Weekly free hours used', 'New hours are available on Monday. You can also choose a paid plan.');
+      if (claim && (await c.query('SELECT 1 FROM rentals WHERE claim_name = $1', [claim])).rowCount) throw new HttpProblem(409, 'name_taken', 'This name is taken', 'Choose another name.');
+      const id = await this.places.join(c, { backend: plan.backend, owner_sub: u.sub, owner_email: u.email ?? null, roles: u.roles, plan_id: plan.id, input: { ...keep, kind }, label: claim ?? label, rental_id: null, free });
+      await audit(this.k, c, u.sub, 'queue_join', null, { entry: id, plan: plan.slug, image: spec.image });
+    });
+  }
+
+  /** The member's turn has come: start what was ordered. */
+  async startTurn(u: User, id: string): Promise<string> {
+    const e = UUID.test(id) ? (await this.k.pool.query<QueueEntry & { slug: string }>('SELECT q.*, p.slug FROM queue_entries q JOIN plans p ON p.id = q.plan_id WHERE q.id = $1 AND q.owner_sub = $2', [id, u.sub])).rows[0] : undefined;
+    if (!e) throw new HttpProblem(404, 'unknown_entry', 'No such place in the queue');
+    if (e.state === 'done') return e.rental_id ?? e.id; // pressed twice
+    if (e.state !== 'offered' || e.expires_at! <= this.k.now()) throw new HttpProblem(409, 'not_your_turn', 'It is not your turn', 'The place was offered to the next person. You may join the queue again.');
+    if (e.rental_id) {
+      await this.unpause(u, e.rental_id);
+      return e.rental_id;
+    }
+    return (await this.rent(u, e.slug, e.input, e.id)).rental.id;
+  }
+
+  /** Gives free places to the people who wait, in order. Websites start by themselves; a Linux machine waits for its owner, because its hours would run. */
+  async advanceQueue(): Promise<number> {
+    let moved = 0;
+    for (const backend of BACKENDS) {
+      if (this.k.backends[backend].mode === 'off') continue;
+      moved += await tx(this.k.lockPool, async (c) => {
+        const open = (await c.query<QueueEntry & { slug: string }>(
+          `SELECT q.*, p.slug FROM queue_entries q JOIN plans p ON p.id = q.plan_id WHERE q.backend = $1 AND q.state IN ('waiting', 'offered') ORDER BY q.seq LIMIT 200`, [backend])).rows;
+        if (!open.length) return 0;
+        await this.places.lock(c, backend);
+        const now = this.k.now();
+        let n = 0;
+        for (const e of open.filter((x) => x.state === 'offered' && x.expires_at! <= now)) {
+          await this.places.finish(c, e.id, 'missed', 'Your place was offered to the next person after 15 minutes.');
+          n++;
+        }
+        const paused = (await c.query<{ allowed_subs: string[] }>('SELECT allowed_subs FROM controls WHERE paused AND scope = ANY($1)', [['*', backend]])).rows;
+        if (this.k.s.rentalsPaused) return n;
+        const load = await this.places.load(backend, c);
+        for (const e of open.filter((x) => x.state === 'waiting')) {
+          if (paused.some((p) => !p.allowed_subs.includes(e.owner_sub))) continue;
+          const room = this.places.room(load, e.free, true);
+          if (room === 'full' && load.state === 'full') break;
+          // A paused machine is paid already, so a busy server does not hold it back.
+          if (room !== 'yes' && !(room === 'busy' && e.rental_id)) continue;
+          const changed = await c.query(`UPDATE queue_entries SET state = 'offered', offered_at = $2, expires_at = $3, updated_at = $2 WHERE id = $1 AND state = 'waiting'`, [e.id, now, new Date(now.getTime() + TURN_MINUTES * 60_000)]);
+          if (!changed.rowCount) continue;
+          if (backend === 'linux-instances') await emitNotice(this.k, c, { id: e.rental_id ?? e.id, owner_sub: e.owner_sub, backend, plan_slug: e.slug }, 'requested', 'queue_turn');
+          n++;
+          load.used++;
+          // Without a number we cannot count along: one at a time, and look again.
+          if (load.total === undefined) break;
+          if (load.used >= load.total) break;
+        }
+        return n;
+      });
+    }
+    // Outside the transaction: this asks the ledger. The id is fixed, so another pass or another copy cannot start it twice.
+    const starts = (await this.k.pool.query<QueueEntry & { slug: string }>(`SELECT q.*, p.slug FROM queue_entries q JOIN plans p ON p.id = q.plan_id WHERE q.state = 'offered' AND q.backend = 'hosting' ORDER BY q.seq LIMIT 20`)).rows;
+    for (const e of starts) {
+      try {
+        await this.rent({ sub: e.owner_sub, email: e.owner_email, roles: e.roles }, e.slug, e.input, e.id);
+        moved++;
+      } catch (err) {
+        if (err instanceof HttpProblem && err.status < 500) {
+          await this.places.finish(this.k.pool, e.id, 'failed', `${err.title}. ${err.detail ?? ''}`.trim());
+          moved++;
+        } else this.k.log.warn({ entry: e.id, err: (err as Error).message }, 'queued order could not start yet');
+      }
+    }
+    return moved;
+  }
+
+  /** About when somebody at this position gets a Linux place: when the running ones have used their hours or their term. */
+  async expectedAt(position: number): Promise<Date | undefined> {
+    const { rows } = await this.k.pool.query<Rental>(`${RENTAL_SELECT} WHERE r.backend = 'linux-instances' AND r.state IN ('active', 'expiring') AND r.paused_at IS NULL`);
+    const ends = await Promise.all(rows.map(async (r) => {
+      const left = await this.hours.left(this.k.pool, r);
+      return Math.min(r.active_until?.getTime() ?? Infinity, left === undefined ? Infinity : this.k.now().getTime() + left * 1000);
+    }));
+    const at = ends.sort((a, b) => a - b)[position];
+    return at !== undefined && Number.isFinite(at) ? new Date(at) : undefined;
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------ terms
   /** The last day of a week: the next one can be booked. */
   renewable(r: Rental): boolean {
     return r.period === 'week' && (r.state === 'active' || r.state === 'expiring') && !r.stop_requested_at && !r.delete_requested && r.periods_used >= r.periods_planned
@@ -519,6 +683,8 @@ export class Rentals {
       [sub, this.k.now(), LIVE_STATES, JSON.stringify({ by: 'system', actor: 'system', reason: 'account_closed', lock: false } satisfies StopRequest)]);
     await this.k.pool.query('UPDATE rentals SET owner_email = NULL WHERE owner_sub = $1 AND owner_email IS NOT NULL', [sub]);
     await this.k.pool.query('UPDATE abuse_reports SET reporter_sub = NULL, updated_at = $2 WHERE reporter_sub = $1', [sub, this.k.now()]);
+    await this.k.pool.query('DELETE FROM queue_entries WHERE owner_sub = $1', [sub]);
+    await this.k.pool.query('DELETE FROM running_hours WHERE owner_sub = $1', [sub]);
     await this.k.pool.query('DELETE FROM sessions WHERE sub = $1', [sub]);
     await this.k.pool.query('UPDATE controls SET allowed_subs = array_remove(allowed_subs, $1) WHERE $1 = ANY(allowed_subs)', [sub]);
     await audit(this.k, this.k.pool, 'system', 'account_closed', null, { owner_sub: sub, rentals: rows.length });

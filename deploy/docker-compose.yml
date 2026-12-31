@@ -71,6 +71,7 @@ services:
       APPS_DOMAIN: ${APPS_DOMAIN:-}
       PORTAL_LINKS: ${PORTAL_LINKS:-}
       DISPLAY_TZ: ${DISPLAY_TZ:-UTC}
+      WEEK_TZ: ${WEEK_TZ:-Asia/Kolkata}
       STATIC_TEMPLATE_URL: ${STATIC_TEMPLATE_URL:-}
       CREATED_BY: ${CREATED_BY:-}
       REPO_URL: ${REPO_URL:-}
