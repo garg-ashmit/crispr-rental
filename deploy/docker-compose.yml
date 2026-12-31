@@ -72,6 +72,8 @@ services:
       PORTAL_LINKS: ${PORTAL_LINKS:-}
       DISPLAY_TZ: ${DISPLAY_TZ:-UTC}
       STATIC_TEMPLATE_URL: ${STATIC_TEMPLATE_URL:-}
+      CREATED_BY: ${CREATED_BY:-}
+      REPO_URL: ${REPO_URL:-}
       # Push to deploy: both or neither. The secret is PUSH_WEBHOOK_SECRET of Campus Git.
       CAMPUS_GIT_URL: ${CAMPUS_GIT_URL:-}
       PUSH_WEBHOOK_SECRET: ${PUSH_WEBHOOK_SECRET:-}
@@ -106,7 +108,7 @@ services:
       MAX_MEMORY_MIB_PER_USER: ${MAX_MEMORY_MIB_PER_USER:-4096}
       MAX_STORAGE_GIB_PER_USER: ${MAX_STORAGE_GIB_PER_USER:-40}
       GRACE_FRACTION: ${GRACE_FRACTION:-0.25}
-      STOPPED_KEEP_DAYS: ${STOPPED_KEEP_DAYS:-14}
+      STOPPED_KEEP_DAYS: ${STOPPED_KEEP_DAYS:-7}
       AMQP_URL: ${AMQP_URL:-}
       # true only on a laptop, whose broker has no operator: the app then makes its own queues. Refused outside development.
       AMQP_DECLARE: ${AMQP_DECLARE:-}

@@ -13,13 +13,14 @@ import { Exports } from './exports.js';
 import { Lifecycle } from './lifecycle.js';
 import { Metering } from './metering.js';
 import { PushDeploys } from './push.js';
-import { FALLBACK_IMAGES, buildSpec, parseEnvLines, parseSource } from './spec.js';
+import { FALLBACK_IMAGES, buildSpec, nameProblem, parseEnvLines, parseImage, parseSource } from './spec.js';
+import { lastPart } from './lifecycle.js';
 import {
-  type BillingPeriod, type Core, type Log, type Plan, type Rental, type Settings, type StopRequest, type User,
-  ALL_STATES, LIVE_STATES, RENTAL_SELECT, UUID, audit, bookable, lockRental, updateRental,
+  type BillingPeriod, type Core, type Kind, type Log, type Plan, type Rental, type Settings, type StopRequest, type User,
+  ALL_STATES, LIVE_STATES, PERIOD_SECONDS, RENTAL_SELECT, UUID, audit, bookable, lockRental, updateRental,
 } from './types.js';
 
-export { ALL_STATES, LIVE_STATES, bookable, type Plan, type Rental, type RentalState, type Settings, type User } from './types.js';
+export { ALL_STATES, LIVE_STATES, bookable, type Kind, type Plan, type Rental, type RentalState, type Settings, type User } from './types.js';
 
 const ledgerProblem = (e: LedgerError): HttpProblem => {
   if (e.code === 'insufficient_funds') return new HttpProblem(409, 'insufficient_funds', 'Not enough tokens', 'Your balance does not cover this. Earn tokens or pick a smaller plan.');
@@ -99,6 +100,20 @@ export class Rentals {
     return (await this.k.pool.query<Plan>('SELECT * FROM plans WHERE active ORDER BY sort_order, name')).rows.filter((p) => this.k.backends[p.backend].mode !== 'off');
   }
 
+  /** Whether an address is free, and if not, a free one like it. */
+  async nameState(raw: string, stage?: string | null): Promise<{ state: 'free' | 'taken' | 'invalid'; message?: string; suggestion?: string }> {
+    const app = raw.trim().toLowerCase();
+    const message = nameProblem(app);
+    if (message) return { state: 'invalid', message };
+    const taken = async (names: string[]) => new Set((await this.k.pool.query<{ claim_name: string }>('SELECT claim_name FROM rentals WHERE claim_name = ANY($1)', [names])).rows.map((r) => r.claim_name));
+    if (!(await taken([app])).size) return { state: 'free' };
+    const maker = (stage ?? '').normalize('NFKD').replace(/\p{M}/gu, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-+|-+$/g, '').slice(0, 15).replace(/-+$/, '');
+    const ideas = [...(maker ? [maker] : []), ...Array.from({ length: 8 }, (_, i) => String(i + 2))]
+      .map((end) => `${app.slice(0, 31 - end.length).replace(/-+$/, '')}-${end}`).filter((n) => !nameProblem(n));
+    const gone = await taken(ideas);
+    return { state: 'taken', suggestion: ideas.find((n) => !gone.has(n)) };
+  }
+
   async plan(slug: string): Promise<Plan> {
     const p = (await this.k.pool.query<Plan>('SELECT * FROM plans WHERE slug = $1 AND active', [slug])).rows[0];
     if (!p || this.k.backends[p.backend].mode === 'off') throw new HttpProblem(404, 'unknown_plan', 'No such plan');
@@ -146,17 +161,30 @@ export class Rentals {
   forecast(rentals: Rental[], balance: number | undefined): Forecast {
     const paying = rentals.filter((r) => !r.token_exempt && (r.state === 'active' || r.state === 'expiring') && r.periods_planned > r.periods_used);
     const booked = paying.reduce((sum, r) => sum + r.price_per_period * (r.periods_planned - r.periods_used), 0);
-    const perHour = paying.reduce((sum, r) => sum + r.price_per_period / (r.period === 'hour' ? 1 : 24), 0);
+    const perHour = paying.reduce((sum, r) => sum + r.price_per_period / (PERIOD_SECONDS[r.period] / 3600), 0);
     return { booked, hoursLeft: perHour && balance !== undefined && booked > balance ? Math.floor(balance / perHour) : undefined };
   }
 
   // ------------------------------------------------------------------------------------------------------------------ reading
+  /** Uses a place, also while it is paused. */
+  isLive(r: Rental): boolean {
+    return LIVE_STATES.includes(r.state);
+  }
+
   /** The member's rentals. Deleted ones stay visible as long as their last export can be downloaded. */
   async mine(sub: string): Promise<Rental[]> {
     return (await this.k.pool.query<Rental>(
       `${RENTAL_SELECT} WHERE r.owner_sub = $1 AND (r.state <> 'deleted' OR r.deleted_at > $2)
         ORDER BY (r.state = 'deleted'), (r.state IN ('stopped', 'failed')), r.created_at DESC LIMIT 100`,
       [sub, new Date(this.k.now().getTime() - 7 * 86_400_000)])).rows;
+  }
+
+  /** What ended longer ago, for the history. */
+  async history(sub: string, limit = 100): Promise<(Rental & { spent: number })[]> {
+    const { rows } = await this.k.pool.query<Rental>(`${RENTAL_SELECT} WHERE r.owner_sub = $1 AND r.started_at IS NOT NULL AND r.state IN ('stopped', 'failed', 'deleted') ORDER BY r.created_at DESC LIMIT $2`, [sub, limit]);
+    const units = new Map((await this.k.pool.query<{ rental_id: string; n: number }>(
+      `SELECT rental_id, sum(quantity)::float8 AS n FROM billing_periods WHERE rental_id = ANY($1) AND state IN ('closing', 'settled') GROUP BY 1`, [rows.map((r) => r.id)])).rows.map((x) => [x.rental_id, x.n]));
+    return rows.map((r) => ({ ...r, spent: r.units_per_period ? ((units.get(r.id) ?? 0) * r.price_per_period) / r.units_per_period : 0 }));
   }
 
   async get(id: string): Promise<Rental | undefined> {
@@ -192,20 +220,21 @@ export class Rentals {
 
   // ------------------------------------------------------------------------------------------------------------------ renting
   /** Limits and kill switches. The caller holds the member's advisory lock, so two requests at once cannot both slip through. */
-  private async mayStart(c: pg.PoolClient, sub: string, want: { backend: BackendName; resources: Plan['resources']; fresh: boolean }): Promise<void> {
+  private async mayStart(c: pg.PoolClient, sub: string, want: { backend: BackendName; resources: Plan['resources']; fresh: boolean; free: boolean }): Promise<void> {
     const { s, now } = this.k;
     if (this.k.backends[want.backend].mode === 'off') throw new HttpProblem(503, 'not_connected', 'Not available at the moment', 'This kind of rental is not available right now. Your data is kept.');
     const ctl = (await c.query<{ reason: string }>('SELECT reason FROM controls WHERE paused AND scope = ANY($1) AND NOT $2 = ANY(allowed_subs)', [['*', want.backend], sub])).rows[0];
     if (s.rentalsPaused || ctl) throw new HttpProblem(503, 'rentals_paused', 'Rentals are paused', ctl?.reason || 'The club paused new rentals for now.');
-    const t = (await c.query<{ live: number; recent: number; cpu: number; mem: number; disk: number }>(
-      `SELECT count(*) FILTER (WHERE r.state = ANY($2))::int AS live, count(*) FILTER (WHERE r.created_at > $3)::int AS recent,
+    const t = (await c.query<{ live: number; free: number; recent: number; cpu: number; mem: number; disk: number }>(
+      `SELECT count(*) FILTER (WHERE r.state = ANY($2))::int AS live, count(*) FILTER (WHERE r.state = ANY($2) AND r.period = 'week' AND r.price_per_period = 0 AND r.backend = $4)::int AS free, count(*) FILTER (WHERE r.created_at > $3)::int AS recent,
               coalesce(sum((res.v->>'cpu_millicores')::int) FILTER (WHERE r.state = ANY($2)), 0)::int AS cpu,
               coalesce(sum((res.v->>'memory_mib')::int) FILTER (WHERE r.state = ANY($2)), 0)::int AS mem,
               coalesce(sum((res.v->>'storage_gib')::int) FILTER (WHERE r.state <> 'deleted'), 0)::int AS disk
          FROM rentals r JOIN plans p ON p.id = r.plan_id CROSS JOIN LATERAL (SELECT coalesce(r.resources, p.resources) AS v) res WHERE r.owner_sub = $1`,
-      [sub, LIVE_STATES, new Date(now().getTime() - 3600_000)])).rows[0]!;
+      [sub, LIVE_STATES, new Date(now().getTime() - 3600_000), want.backend])).rows[0]!;
     const w = want.resources;
-    if (t.live >= s.limits.maxActivePerUser) throw new HttpProblem(409, 'limit_reached', 'Rental limit reached', `You can run at most ${s.limits.maxActivePerUser} rentals at a time. Stop one first.`);
+    if (t.live >= s.limits.maxActivePerUser) throw new HttpProblem(409, 'limit_reached', 'Rental limit reached', `You can hold at most ${s.limits.maxActivePerUser} rentals at a time, paused ones included. Delete one first.`);
+    if (want.free && t.free) throw new HttpProblem(409, 'free_limit', want.backend === 'hosting' ? 'Only one free website is possible' : 'Only one free instance is possible', want.backend === 'hosting' ? 'Delete your free website first, or choose a paid plan.' : 'Delete your free instance first, also when it is paused, or choose a paid plan.');
     if (t.cpu + w.cpu_millicores > s.limits.cpuMillicores || t.mem + w.memory_mib > s.limits.memoryMib) {
       throw new HttpProblem(409, 'limit_reached', 'Resource limit reached', `All your running rentals together can use at most ${s.limits.cpuMillicores / 1000} CPUs and ${s.limits.memoryMib / 1024} GiB of memory.`);
     }
@@ -236,8 +265,11 @@ export class Rentals {
       return { rental: before, envLost: false };
     }
     const plan = await this.plan(planSlug);
-    const { spec, label, claim } = buildSpec(plan.backend, input, 
-      plan.backend === 'game-lobbies' ? { games: await this.games() } : plan.backend === 'linux-instances' ? { images: await this.images() } : {}, this.k.s.appsDomain);
+    const kind: Kind = plan.backend === 'linux-instances' ? 'linux' : plan.backend === 'game-lobbies' ? 'room' : input.kind === 'game' ? 'game' : 'website';
+    const free = plan.period === 'week' && plan.display_tokens_per_period === 0;
+    if (kind === 'game' && free) throw new HttpProblem(400, 'invalid_request', 'Please check the form', 'The Free plan is for websites only. Choose a paid plan for a game server.');
+    const { spec, label, claim } = buildSpec(plan.backend, input,
+      plan.backend === 'game-lobbies' ? { games: await this.games() } : plan.backend === 'linux-instances' ? { images: await this.images(), excluded: plan.excluded_images } : {}, this.k.s.appsDomain);
     const env = FEATURES[plan.backend]!.env ? parseEnvLines(input.env) : {};
     const periods = this.count(input.periods, bookable({ ...plan, periods_planned: 0, periods_used: 0, run_first_period: 0 }), plan.period);
 
@@ -245,26 +277,26 @@ export class Rentals {
     await tx(this.k.lockPool, async (c) => {
       await this.memberLock(c, u.sub);
       if ((await c.query('SELECT 1 FROM rentals WHERE id = $1', [id])).rowCount) return;
-      await this.mayStart(c, u.sub, { backend: plan.backend, resources: plan.resources, fresh: true });
-      if (claim && (await c.query('SELECT 1 FROM rentals WHERE claim_name = $1', [claim])).rowCount) throw new HttpProblem(409, 'name_taken', 'That site name is taken', 'Pick another name.');
-      const who = { id, owner_sub: u.sub, ledger_reason: plan.ledger_reason, units_per_period: plan.units_per_period, token_exempt: this.isExempt(u), period: plan.period, plan_name: plan.name };
+      await this.mayStart(c, u.sub, { backend: plan.backend, resources: plan.resources, fresh: true, free });
+      if (claim && (await c.query('SELECT 1 FROM rentals WHERE claim_name = $1', [claim])).rowCount) throw new HttpProblem(409, 'name_taken', 'This name is taken', 'Choose another name.');
+      const who = { id, owner_sub: u.sub, ledger_reason: plan.ledger_reason, units_per_period: plan.units_per_period, token_exempt: this.isExempt(u), period: plan.period, plan_name: plan.period === 'week' ? `${{ website: 'Hosting', game: 'Game server', linux: 'Linux', room: 'Game room' }[kind]}, ${plan.name}` : plan.name };
       const h = await this.billing.hold(who, 1).catch((e: unknown) => { throw e instanceof LedgerError ? ledgerProblem(e) : e; });
       try {
         const t = this.k.now();
         await c.query(
           `INSERT INTO rentals (id, owner_sub, owner_email, plan_id, backend, label, spec, state, token_exempt, claim_name, period, units_per_period, price_per_period,
-                                ledger_reason, max_periods, resources, periods_planned, provision_started_at, next_check_at, created_at, updated_at)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,'requested',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$17,$17)`,
+                                ledger_reason, max_periods, resources, periods_planned, provision_started_at, next_check_at, created_at, updated_at, kind, weekly_hours)
+           VALUES ($1,$2,$3,$4,$5,$6,$7,'requested',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$17,$17,$19,$20)`,
           [id, u.sub, u.email ?? null, plan.id, plan.backend, label, spec, h.free, claim ?? null, plan.period, plan.units_per_period, plan.display_tokens_per_period,
             plan.ledger_reason, plan.max_periods, plan.resources, periods, t,
             // With variables the PUT below must come first: only it can pass them on.
-            new Date(t.getTime() + (Object.keys(env).length ? 20_000 : 0))]);
+            new Date(t.getTime() + (Object.keys(env).length ? 20_000 : 0)), kind, plan.weekly_hours]);
         await this.billing.store(c, id, h);
         await emitLifecycle(this.k, c, { id, owner_sub: u.sub, backend: plan.backend, plan_slug: plan.slug }, 'requested', 'member_rented');
-        await audit(this.k, c, u.sub, 'rent', id, { plan: plan.slug, periods, exempt: h.free });
+        await audit(this.k, c, u.sub, 'rent', id, { plan: plan.slug, kind, periods, exempt: h.free });
       } catch (e) {
         await this.billing.abandon(who, h);
-        if ((e as { code?: string }).code === '23505') throw new HttpProblem(409, 'name_taken', 'That site name is taken', 'Pick another name.');
+        if ((e as { code?: string }).code === '23505') throw new HttpProblem(409, 'name_taken', 'This name is taken', 'Choose another name.');
         throw e;
       }
     });
@@ -293,7 +325,7 @@ export class Rentals {
       if (r.admin_locked) throw new HttpProblem(403, 'locked', 'Stopped by an administrator', 'Please contact the club. Your data is kept meanwhile.');
       const base = { ...r, periods_planned: r.periods_used, run_first_period: r.periods_used };
       const periods = this.count(periodsIn, bookable(base), r.period);
-      await this.mayStart(c, u.sub, { backend: r.backend, resources: r.resources, fresh: false });
+      await this.mayStart(c, u.sub, { backend: r.backend, resources: r.resources, fresh: false, free: r.period === 'week' && r.price_per_period === 0 });
       r.token_exempt = this.isExempt(u);
       const n = ((await this.billing.current(c, id))?.n ?? 0) + 1;
       const h = await this.billing.hold(r, n).catch((e: unknown) => { throw e instanceof LedgerError ? ledgerProblem(e) : e; });
@@ -312,6 +344,23 @@ export class Rentals {
         throw e;
       }
     });
+  }
+
+  /** The last day of a week: the next one can be booked. */
+  renewable(r: Rental): boolean {
+    return r.period === 'week' && (r.state === 'active' || r.state === 'expiring') && !r.stop_requested_at && !r.delete_requested && r.periods_used >= r.periods_planned
+      && !!r.active_until && this.k.now() >= lastPart(r, r.active_until, this.k.s.expiringFraction);
+  }
+
+  /** One more week. Its tokens are charged when it begins. */
+  async renew(u: User, id: string, requestId: string): Promise<void> {
+    const r = await this.owned(u, id);
+    if (r.period !== 'week') throw new HttpProblem(409, 'not_offered', 'This rental is extended, not renewed');
+    if (r.periods_planned > r.periods_used) return; // renewed already
+    if (!this.renewable(r)) throw new HttpProblem(409, 'too_early', 'Renewal is not possible yet', 'A service can be renewed on the last day of its term.');
+    const balance = r.token_exempt || !r.price_per_period ? undefined : await this.balance(u);
+    if (balance !== undefined && balance < r.price_per_period) throw new HttpProblem(409, 'insufficient_funds', 'Not enough tokens', `The next week costs ${r.price_per_period}, and you have ${balance}.`);
+    await this.extend(u, id, 1, requestId);
   }
 
   /** Book more periods. Each one is still paid when it begins. */
@@ -422,11 +471,11 @@ export class Rentals {
 
   /** Builds and deploys another repository, branch, tag or commit. Data and variables stay. */
   async changeSource(u: User, id: string, input: Record<string, unknown>): Promise<void> {
-    const source = parseSource(input);
+    const source: Record<string, unknown> = input.src === 'image' ? parseImage(input) : { ...parseSource(input), port: 8080 };
     await this.tool(u, id, 'source', true);
     await tx(this.k.lockPool, async (c) => {
       const r = (await lockRental(c, id))!;
-      const { git_ref: _ref, root_dir: _dir, ...rest } = r.spec;
+      const { git_ref: _ref, root_dir: _dir, git_url: _url, image: _image, port: _port, ...rest } = r.spec;
       const spec = { ...rest, ...source };
       await this.ask(() => this.k.backends[r.backend].put(id, { owner_sub: r.owner_sub, plan: r.resources, spec }));
       await this.push.forget(c, id);

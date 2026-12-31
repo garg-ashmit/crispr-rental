@@ -219,17 +219,19 @@ export class Admin {
     };
     const next = {
       name: text(f.name, 'Name', 80), description: text(f.description, 'Description', 500), active: f.active === 'on',
-      units_per_period: whole(f.units_per_period, 'Units', 1, 1000), display_tokens_per_period: whole(f.display_tokens_per_period, 'Tokens', 0, 100_000),
-      max_periods: whole(f.max_periods, 'Longest booking', 1, 2000),
+      units_per_period: whole(f.units_per_period, 'Units', 0, 1000), display_tokens_per_period: whole(f.display_tokens_per_period, 'Tokens', 0, 100_000),
+      max_periods: whole(f.max_periods, 'Longest booking', 1, 2000), weekly_hours: String(f.weekly_hours ?? '').trim() === '' ? null : whole(f.weekly_hours, 'Hours per week', 1, 168),
       resources: {
         ...p.resources,
         cpu_millicores: whole(f.cpu_millicores, 'CPU', 50, 16_000), memory_mib: whole(f.memory_mib, 'Memory', 64, 32_768), storage_gib: whole(f.storage_gib, 'Storage', 0, 200),
         egress_mbps: whole(f.egress_mbps, 'Network', 1, 1000), max_processes: whole(f.max_processes, 'Processes', 16, 4096),
       },
     };
+    // Free is free on both sides: with units the ledger would charge for a plan that says it costs nothing, and the other way round.
+    if (!next.units_per_period !== !next.display_tokens_per_period) throw new HttpProblem(400, 'invalid_request', 'Please check the form', 'Units and tokens are both 0 (a free plan) or both above 0.');
     await this.k.pool.query(
-      `UPDATE plans SET name = $2, description = $3, active = $4, units_per_period = $5, display_tokens_per_period = $6, max_periods = $7, resources = $8, updated_at = $9 WHERE slug = $1`,
-      [slug, next.name, next.description, next.active, next.units_per_period, next.display_tokens_per_period, next.max_periods, next.resources, this.k.now()]);
-    await audit(this.k, this.k.pool, admin.sub, 'plan_edit', null, { slug, before: { active: p.active, units: p.units_per_period, tokens: p.display_tokens_per_period, max: p.max_periods, resources: p.resources }, after: { active: next.active, units: next.units_per_period, tokens: next.display_tokens_per_period, max: next.max_periods, resources: next.resources } });
+      `UPDATE plans SET name = $2, description = $3, active = $4, units_per_period = $5, display_tokens_per_period = $6, max_periods = $7, resources = $8, updated_at = $9, weekly_hours = $10 WHERE slug = $1`,
+      [slug, next.name, next.description, next.active, next.units_per_period, next.display_tokens_per_period, next.max_periods, next.resources, this.k.now(), next.weekly_hours]);
+    await audit(this.k, this.k.pool, admin.sub, 'plan_edit', null, { slug, before: { active: p.active, units: p.units_per_period, tokens: p.display_tokens_per_period, max: p.max_periods, hours: p.weekly_hours, resources: p.resources }, after: { active: next.active, units: next.units_per_period, tokens: next.display_tokens_per_period, max: next.max_periods, hours: next.weekly_hours, resources: next.resources } });
   }
 }

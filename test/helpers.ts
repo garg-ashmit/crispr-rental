@@ -22,6 +22,7 @@ export const quiet = { warn: () => undefined, info: () => undefined, error: () =
 
 export const HOUR = 3600;
 export const DAY = 86_400;
+export const WEEK = 7 * DAY;
 
 /** A whole core on a real PostgreSQL with a clock the test moves. */
 export class World {
@@ -34,7 +35,7 @@ export class World {
   rentals!: Rentals;
   settings: Settings = {
     tokenExemptRoles: ['teacher'], limits: { maxActivePerUser: 3, maxCreatesPerHour: 10, cpuMillicores: 4000, memoryMib: 4096, storageGib: 40, reportsPerHour: 5 },
-    expiringFraction: 0.25, graceFraction: 0.25, provisionTimeoutSeconds: 900, rentalsPaused: false, stoppedKeepDays: 14, failedKeepDays: 3, autoExport: true,
+    expiringFraction: 0.25, graceFraction: 0.25, provisionTimeoutSeconds: 900, rentalsPaused: false, stoppedKeepDays: 7, failedKeepDays: 3, autoExport: true,
     usageKeepDays: 90, envName: 'dev', exportsBucket: 'exports', appsDomain: 'apps.example.org',
   };
 
@@ -42,6 +43,8 @@ export class World {
     await this.pool.query(`TRUNCATE rentals, billing_periods, usage_records, usage_cursors, rental_exports, abuse_reports, processed_events, outbox, sessions, login_flows,
       ledger_stub.holds, ledger_stub.entries, backend_stub.rentals, backend_stub.runs CASCADE`);
     await this.pool.query(`UPDATE controls SET paused = false, reason = ''`);
+    // Plans of the first version are still under contract for whoever rents them, so the tests of their terms stay.
+    await this.pool.query(`UPDATE plans SET active = true`);
     await this.pool.query(`ALTER TABLE audit_log DISABLE TRIGGER audit_log_append_only; DELETE FROM audit_log; ALTER TABLE audit_log ENABLE TRIGGER audit_log_append_only;
       ALTER TABLE ledger_calls DISABLE TRIGGER ledger_calls_append_only; DELETE FROM ledger_calls; ALTER TABLE ledger_calls ENABLE TRIGGER ledger_calls_append_only`);
     this.clock = new Date('2026-11-20T10:00:00Z');

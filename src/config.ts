@@ -61,6 +61,8 @@ export interface Config {
   displayTz: string;
   appsDomain: string;
   templateUrl?: string;
+  createdBy?: string;
+  repoUrl?: string;
   /** declare: make our queues ourselves. The shared broker's operator makes them; only a laptop's broker needs it. */
   amqp: { url?: string; exchange: string; dlx: string; declare: boolean };
   outboxRetentionDays: number;
@@ -126,7 +128,9 @@ function productionProblems(c: Config, env: NodeJS.ProcessEnv): string[] {
   if (c.backends.hosting.mode === 'http') {
     // Student sites run a stranger's scripts. On a neighbour of our own address these could set cookies for it and look like us.
     const ours = [c.publicUrl, c.oidc.issuer, ...c.links.map(([, u]) => u)].map(site);
-    need(env.APPS_DOMAIN && !['localhost', ...ours].some((d) => under(c.appsDomain, d) || under(d, c.appsDomain)), 'APPS_DOMAIN must be a separate domain for student sites, not one of the platform itself');
+    // The one exception is exactly "students." below our own domain. Our cookies carry __Host-, which a neighbour cannot set, and every form its own token.
+    const separate = !['localhost', ...ours].some((d) => under(c.appsDomain, d) || under(d, c.appsDomain));
+    need(env.APPS_DOMAIN && (separate || ours.some((d) => c.appsDomain === `students.${d}`)), 'APPS_DOMAIN must be a separate domain for student sites, or exactly students.<our domain>');
   }
   return bad;
 }
@@ -194,7 +198,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     provisionTimeoutSeconds: num(env.PROVISION_TIMEOUT_SECONDS, 900),
     rentalsPaused: bool(env.RENTALS_PAUSED, false),
     graceFraction: num(env.GRACE_FRACTION, 0.25),
-    stoppedKeepDays: num(env.STOPPED_KEEP_DAYS, 14),
+    stoppedKeepDays: num(env.STOPPED_KEEP_DAYS, 7),
     failedKeepDays: num(env.FAILED_KEEP_DAYS, 3),
     autoExport: bool(env.AUTO_EXPORT_BEFORE_DELETE, true),
     meteringIntervalMs: num(env.METERING_INTERVAL_MS, 300_000),
@@ -211,6 +215,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     appsDomain: appsDomain(env.APPS_DOMAIN || 'apps.example.test'),
     displayTz: env.DISPLAY_TZ || 'UTC',
     templateUrl: /^https:\/\//.test(env.STATIC_TEMPLATE_URL ?? '') ? env.STATIC_TEMPLATE_URL : undefined,
+    createdBy: env.CREATED_BY || undefined,
+    repoUrl: /^https:\/\//.test(env.REPO_URL ?? '') ? env.REPO_URL : undefined,
     amqp: { url: env.AMQP_URL || undefined, exchange: env.AMQP_EXCHANGE ?? 'crisper.events', dlx: env.AMQP_DLX ?? 'crisper.dlx', declare: bool(env.AMQP_DECLARE, false) },
     outboxRetentionDays: num(env.OUTBOX_RETENTION_DAYS, 7),
   };

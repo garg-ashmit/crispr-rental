@@ -2,7 +2,7 @@ import type { FastifyReply, FastifyRequest } from 'fastify';
 import type { Endpoint } from '../backends/types.js';
 import type { BackendMode } from '../config.js';
 import { HttpProblem } from '../problem.js';
-import type { Plan, Rental, Rentals } from '../rentals/service.js';
+import type { Kind, Plan, Rental, Rentals } from '../rentals/service.js';
 import { sshCommand } from '../rentals/sshkey.js';
 import { esc, page, type Viewer as BaseViewer } from './layout.js';
 
@@ -25,16 +25,17 @@ declare module 'fastify' {
 }
 
 const NOTICES: Record<string, string> = {
-  rented: 'Your rental was requested. We are getting it ready; this page updates by itself.',
+  rented: 'Your order was accepted. The service is being prepared, and this page updates by itself.',
   env_lost: 'Your rental was requested, but the platform did not answer in time to take your variables. Set them again below once it is running.',
-  resumed: 'Starting again. This page updates by itself.',
-  stopped: 'Stopped, or stopping. Your data is kept and nothing more is charged.',
+  resumed: 'The service is starting. This page updates by itself.',
+  stopped: 'Deleted. The data is kept for 7 days under "Ended in the last 7 days".',
+  renewed: 'Renewed for one week. The new term begins when the current one ends.',
   extended: 'Extended. Each period is charged when it begins.',
-  deleted: 'It is being deleted.',
+  deleted: 'Deleted permanently.',
   restarted: 'Restarting. Your data is kept.',
   env: 'Variables changed. The app restarts with them.',
-  rebuild: 'The newest commit is being built. The old version keeps running until it is ready, then there is a short pause.',
-  source: 'The new version is being built. The old one keeps running until it is ready.',
+  rebuild: 'The newest version is being built. The running version stays online until it is ready.',
+  source: 'The new version is being built. The running version stays online until it is ready.',
   push_on: 'From now on every push to the branch is built and published.',
   push_off: 'Pushes are not built any more. Use Deploy again to publish.',
   export: 'The export was requested. It appears below when it is ready.',
@@ -57,7 +58,10 @@ export const reasonText = (s: string): string => REASON[s] ?? s;
 
 export const status = (s: string) => `<span class="st st-${esc(s)}">${esc(LABEL[s] ?? s)}</span>`;
 export const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;
-export const SLEEP_NOTE = 'A site that nobody visits for 30 minutes goes to sleep and wakes at the next visit. Background work, such as timers and bots, stops while it sleeps.';
+/** Shown to the member: "Hosting", "Game server". */
+export const KIND_LABEL: Record<Kind, string> = { website: 'Hosting', game: 'Game server', linux: 'Linux', room: 'Game room' };
+/** The name of a rental without the domain. */
+export const shortName = (r: Rental): string => (r.backend === 'hosting' ? String(r.spec.app ?? r.label.split('.')[0]) : r.label);
 export const user = (v: Viewer) => ({ sub: v.sub, email: v.email, roles: v.roles });
 export const csrf = (v: Viewer) => `<input type="hidden" name="csrf" value="${esc(v.csrf)}">`;
 export const body = (req: FastifyRequest) => (req.body ?? {}) as Record<string, unknown>;
@@ -87,7 +91,7 @@ export function checkCsrf(req: FastifyRequest): Viewer {
 
 export const notice = (req: FastifyRequest): string => {
   const key = String((req.query as Record<string, unknown>).notice ?? '');
-  return Object.hasOwn(NOTICES, key) ? `<div class="notice" role="status">${esc(NOTICES[key])}</div>` : '';
+  return Object.hasOwn(NOTICES, key) ? `<div class="ok" role="status">${esc(NOTICES[key])}</div>` : '';
 };
 
 /** Rows of the first version hold a single object instead of the list. */
@@ -96,11 +100,20 @@ export const endpointsOf = (r: Rental): Endpoint[] => (Array.isArray(r.endpoints
 /** A site nobody answers at yet: its first build, a start after a stop, or a restart. Hosting says "pending" for all of them. */
 export const siteOpensLater = (r: Rental): boolean => r.backend === 'hosting' && !r.stop_requested_at && !r.delete_requested
   && (r.state === 'requested' || r.state === 'provisioning' || ((r.state === 'active' || r.state === 'expiring') && r.backend_state === 'pending'));
-export const endpointsHtml = (r: Rental): string => (siteOpensLater(r)
-  ? `${esc(endpointsOf(r).find((e) => e.kind === 'https')?.url ?? `https://${r.label}`)}<div class="small muted">opens when it is ready</div>`
-  : endpointsOf(r).map((e) => (
-  e.kind === 'https' ? `<a href="${esc(e.url)}" rel="noopener noreferrer">${esc(e.url)}</a>`
+export const siteUrl = (r: Rental): string => endpointsOf(r).find((e) => e.kind === 'https')?.url ?? `https://${r.label}`;
+/** For the admin pages. Members get buttons. */
+export const endpointsHtml = (r: Rental): string => (siteOpensLater(r) ? `${esc(siteUrl(r))} (opens when it is ready)`
+  : endpointsOf(r).map((e) => (e.kind === 'https' ? `<a href="${esc(e.url)}" rel="noopener noreferrer">${esc(e.url)}</a>`
     : e.kind === 'ssh' ? `<code>${esc(e.command)}</code>` : `<code>${esc(e.host)}:${esc(e.port)}</code> (${esc(e.kind)})`)).join('<br>'));
+
+const FRACTION: Record<number, string> = { 250: '¼', 500: '½', 750: '¾' };
+const size = (mib: number): string => (mib >= 1024 ? `${mib / 1024} GB` : `${mib} MB`);
+export const planSize = (p: Pick<Plan, 'resources'>): string => `${FRACTION[p.resources.cpu_millicores] ?? p.resources.cpu_millicores / 1000} CPU, ${size(p.resources.memory_mib)} memory`;
+export const planUse = (p: Plan): string => {
+  const db = Number(p.resources.extra?.database_mib ?? 0);
+  return `${p.weekly_hours ? `${p.weekly_hours} hours per week, ` : ''}${p.resources.storage_gib} GB storage${db ? (db <= 128 ? ', small database' : ', database') : ''}. ${p.description}`;
+};
+export const tokensPerWeek = (n: number): string => (n ? `${plural(n, 'token')} per week` : 'Free');
 
 export const resources = (r: Plan['resources']): string => {
   const db = Number(r.extra?.database_mib ?? 0);
@@ -109,31 +122,30 @@ export const resources = (r: Plan['resources']): string => {
 export const price = (p: { period: string; display_tokens_per_period: number }) => `${plural(p.display_tokens_per_period, 'token')} / ${p.period}`;
 
 export function helpers(d: PageDeps) {
-  const fmt = new Intl.DateTimeFormat('en-GB', { timeZone: d.displayTz, dateStyle: 'medium', timeStyle: 'short' });
-  const when = (t: Date | string | null | undefined) => (t ? esc(fmt.format(new Date(t))) : '');
-  const left = (t: Date | null) => {
-    const s = t ? Math.round((t.getTime() - Date.now()) / 1000) : 0;
-    return s <= 0 ? 'ended' : `${span(s)} left`;
+  const make = (o: Intl.DateTimeFormatOptions) => new Intl.DateTimeFormat('en-GB', { timeZone: d.displayTz, ...o });
+  const full = make({ dateStyle: 'medium', timeStyle: 'short' });
+  const weekday = make({ weekday: 'short' });
+  const dayOnly = make({ day: 'numeric', month: 'short' });
+  const clock = make({ hour: '2-digit', minute: '2-digit' });
+  const ymd = make({ year: 'numeric', month: '2-digit', day: '2-digit' });
+  const seconds = make({ hour: '2-digit', minute: '2-digit', second: '2-digit' });
+  const when = (t: Date | string | null | undefined) => (t ? esc(full.format(new Date(t))) : '');
+  const now = () => d.rentals.k.now();
+  return {
+    when,
+    /** "Wed, 6 Jan" */
+    day: (t: Date | null | undefined) => (t ? esc(`${weekday.format(t)}, ${dayOnly.format(t)}`) : ''),
+    shortDay: (t: Date | null | undefined) => (t ? esc(dayOnly.format(t)) : ''),
+    time: (t: Date) => esc(clock.format(t)),
+    seconds: (t: Date) => esc(seconds.format(t)),
+    today: (t: Date) => ymd.format(t) === ymd.format(now()),
+    now,
+    stubBanner: () => {
+      const stubs = Object.entries(d.backendModes).filter(([, m]) => m === 'stub').map(([b]) => BACKEND_LABEL[b] ?? b);
+      const parts = [d.ledgerMode === 'stub' ? 'Tokens are simulated: nothing is really charged.' : '', stubs.length ? `Simulated platforms: ${esc(stubs.join(', '))}. Nothing is really deployed.` : ''].filter(Boolean);
+      return parts.length ? `<div class="note">Development copy. ${parts.join(' ')}</div>` : '';
+    },
   };
-  const stubBanner = () => {
-    const stubs = Object.entries(d.backendModes).filter(([, m]) => m === 'stub').map(([b]) => BACKEND_LABEL[b] ?? b);
-    const parts = [
-      d.ledgerMode === 'stub' ? 'Tokens are simulated: nothing is really charged.' : '',
-      stubs.length ? `Simulated platforms: ${esc(stubs.join(', '))}. Nothing is really deployed yet.` : '',
-    ].filter(Boolean);
-    return parts.length ? `<div class="notice info small">Prototype. ${parts.join(' ')}</div>` : '';
-  };
-  const tokensBox = async (v: Viewer | undefined, mine?: Rental[]) => {
-    if (!v) return `<div class="side"><div class="small muted" style="font-weight:600">Your tokens</div><p class="muted" style="margin:0;font-size:14px;line-height:22px">Sign in with Crispr One to see your balance and rent.</p><a class="btn btn-primary" href="/login">Sign in</a></div>`;
-    if (d.rentals.isExempt(user(v))) return `<div class="side"><div class="small muted" style="font-weight:600">Tokens</div><div style="font-size:20px;font-weight:700;color:#4A4A4A">Free for teachers</div><p class="muted small" style="margin:0">Teachers are outside the token system. Your rentals cost nothing.</p></div>`;
-    const bal = await d.rentals.balance(user(v));
-    const f = mine ? d.rentals.forecast(mine, bal) : undefined;
-    return `<div class="side"><div class="small muted" style="font-weight:600">Your balance${d.ledgerMode === 'stub' ? ' (simulated)' : ''}</div><div class="big">${bal === undefined ? '–' : esc(bal)}</div>
-      ${f?.booked ? `<p style="margin:0;font-size:14px;line-height:22px">The time you booked will still cost about <b>${plural(f.booked, 'token')}</b>.${f.hoursLeft === undefined ? '' : ` <b>That is more than you have:</b> your balance lasts about ${f.hoursLeft >= 48 ? plural(Math.floor(f.hoursLeft / 24), 'day') : plural(f.hoursLeft, 'hour')}.`}</p>` : ''}
-      <div class="rule" aria-hidden="true"><i></i><b></b><i></i></div>
-      <p class="muted small" style="margin:0">You pay one period at a time. Its tokens are reserved when it begins and charged when it ends, only for the part you used. If it cannot start, nothing is charged.</p></div>`;
-  };
-  return { when, left, stubBanner, tokensBox };
 }
 
 export function send(reply: FastifyReply, o: Parameters<typeof page>[0]): FastifyReply {
@@ -141,7 +153,6 @@ export function send(reply: FastifyReply, o: Parameters<typeof page>[0]): Fastif
 }
 
 export function errorPage(reply: FastifyReply, viewer: Viewer | undefined, p: HttpProblem): FastifyReply {
-  const next = p.status === 401 ? '<a class="btn btn-primary" href="/login" style="align-self:flex-start">Sign in</a>'
-    : `<a href="${viewer ? '/rentals' : '/'}">${viewer ? 'My rentals' : 'All plans'}</a>`;
-  return send(reply.status(p.status), { title: p.title, viewer, body: `<div class="card" style="max-width:640px;gap:16px"><h1>${esc(p.title)}</h1>${p.detail ? `<p class="lead">${esc(p.detail)}</p>` : ''}${next}</div>` });
+  const next = p.status === 401 ? '<a class="btn pri" href="/login">Sign in</a>' : `<a class="btn" href="/">${viewer ? 'My Rentals' : 'Start page'}</a>`;
+  return send(reply.status(p.status), { title: p.title, viewer, body: `<div class="head"><div><h1 class="t">${esc(p.title)}</h1>${p.detail ? `<p class="lead">${esc(p.detail)}</p>` : ''}</div></div><div class="acts">${next}</div>` });
 }

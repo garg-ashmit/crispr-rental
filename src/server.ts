@@ -9,7 +9,6 @@ import { createStubBackend } from './backends/stub.js';
 import { type Backend, BackendError } from './backends/types.js';
 import { BACKENDS, type BackendName, loadConfig } from './config.js';
 import { Poison, startConsumer } from './events/consumer.js';
-import { createUnread } from './inbox.js';
 import { createHttpLedger, createStubLedger } from './ledger/client.js';
 import { startLoop } from './loop.js';
 import { clientCredentials } from './oauth.js';
@@ -71,7 +70,7 @@ const app = await buildApp({
   pool, rentals, oidc, registry, logLevel: config.logLevel, publicUrl: config.publicUrl, cookieSecure: config.cookieSecure, issuer: config.oidc.issuer,
   ledgerMode: ledger.mode, backendModes: Object.fromEntries(BACKENDS.map((b) => [b, config.backends[b].mode])),
   adminRequireMfa: config.adminRequireMfa, displayTz: config.displayTz, links: config.links, templateUrl: config.templateUrl,
-  unread: config.identityUrl ? createUnread(config.identityUrl) : undefined, pushSecret: config.push?.secret,
+  createdBy: config.createdBy, repoUrl: config.repoUrl, pushSecret: config.push?.secret,
   ready: { oidc: () => oidc.discovery() },
 });
 log = app.log;

@@ -61,7 +61,7 @@ export class Billing {
    */
   async hold(r: Pick<Rental, 'id' | 'owner_sub' | 'ledger_reason' | 'units_per_period' | 'token_exempt' | 'period' | 'plan_name'>, n: number): Promise<{ n: number; units: number; holdId: string | null; expiresAt: Date | null; free: boolean }> {
     const units = r.units_per_period;
-    if (r.token_exempt) return { n, units, holdId: null, expiresAt: null, free: true };
+    if (r.token_exempt || units === 0) return { n, units, holdId: null, expiresAt: null, free: true };
     const key = `rental:${r.id}:p${n}:hold`;
     try {
       const h = await this.call('hold', r, units, key, () => this.k.ledger.hold({
@@ -92,6 +92,14 @@ export class Billing {
     const ends = new Date(at.getTime() + periodSeconds(r) * 1000);
     await c.query('UPDATE billing_periods SET started_at = $2, ends_at = $3, updated_at = $4 WHERE id = $1', [p.id, at, ends, this.k.now()]);
     return ends;
+  }
+
+  /** A week is paid when it begins, whatever is used of it: the period is closed at once with its whole price. */
+  async payNow(c: Q, p: Pick<BillingPeriod, 'id'>): Promise<void> {
+    const now = this.k.now();
+    await c.query(
+      `UPDATE billing_periods SET state = CASE WHEN state = 'held' THEN 'closing' ELSE state END, quantity = units, closed_at = $2, next_attempt_at = $2, updated_at = $2
+        WHERE id = $1 AND closed_at IS NULL`, [p.id, now]);
   }
 
   isOpen(p: BillingPeriod | undefined): p is BillingPeriod {

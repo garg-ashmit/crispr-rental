@@ -27,7 +27,6 @@ suite('services', () => {
     return buildApp({
       pool: w.pool, rentals: w.rentals, oidc: new Oidc(w.pool, { issuer: ISSUER, clientId: 'rental-service', scopes: 'openid', redirectUri: 'http://x/cb', keys, fetch: f }), registry: new Registry(),
       publicUrl: 'https://rent.example.test', cookieSecure: true, ledgerMode: 'http', backendModes: {}, adminRequireMfa: true, logger: false, issuer: ISSUER, pushSecret: SECRET,
-      unread: async (_s, token) => (token === 'person-token' ? 120 : undefined),
     });
   };
   beforeAll(async () => {
@@ -161,13 +160,13 @@ suite('services', () => {
       const r = await w.up(STUDENT, 'static-site', { ...SITE('push-site'), periods: '9' });
       const put = puts();
       expect((await push(A)).json()).toEqual({ rentals: 0 }); // off until the member switches it on
-      expect(await page(c, `/rentals/${r.id}`)).toContain('Deploy on every push: off');
+      expect(await page(c, `/rentals?open=${r.id}`)).toContain('Deploy on every push: off');
       expect((await form(c, `/rentals/${r.id}/push-on`)).statusCode).toBe(303);
       const res = await push(A);
       expect([res.statusCode, res.json()]).toEqual([202, { rentals: 1 }]);
       expect(await w.rentals.push.pass()).toBe(1);
       expect(put.mock.calls).toEqual([[r.id, expect.objectContaining({ owner_sub: STUDENT.sub, spec: expect.objectContaining({ app: 'push-site', git_ref: A }) })]]);
-      expect(await page(c, `/rentals/${r.id}`)).toContain('aaaaaaaa was sent to be built');
+      expect(await page(c, `/rentals?open=${r.id}`)).toContain('aaaaaaaa was sent to be built');
       expect((await w.get(r.id)).spec.git_ref).toBeUndefined(); // still follows the branch
       expect(await w.rentals.push.pass()).toBe(0);
       await form(c, `/rentals/${r.id}/push-off`);
@@ -273,15 +272,15 @@ suite('services', () => {
       const r = await w.up(STUDENT, 'static-site', { ...SITE('plain'), periods: '9' });
       const plain = await buildApp({ pool: w.pool, rentals: w.rentals, oidc: new Oidc(w.pool, { issuer: ISSUER, clientId: 'x', scopes: 'openid', redirectUri: 'http://x' }), registry: new Registry(), publicUrl: 'https://x.test', cookieSecure: true, ledgerMode: 'http', backendModes: {}, adminRequireMfa: true, logger: false, issuer: ISSUER });
       expect((await plain.inject({ method: 'POST', url: '/hooks/campus-git', payload: '{}', headers: { 'content-type': 'application/json' } })).statusCode).toBe(404);
-      expect(await page(await cookie(STUDENT), `/rentals/${r.id}`, plain)).not.toContain('every push');
+      expect(await page(await cookie(STUDENT), `/rentals?open=${r.id}`, plain)).not.toContain('every push');
       await plain.close();
     });
 
     it('opens the rental form with the repository filled in', async () => {
-      const list = (await app.inject({ url: `/deploy?git_url=${encodeURIComponent(`${GIT}/a/b.git"><script>`)}`, headers: { accept: 'text/html' } })).body;
-      expect(list).not.toContain('<script>');
-      expect(list).toContain('/plans/static-site?git_url=https%3A%2F%2Fgit.example.test');
-      expect(await page(await cookie(STUDENT), `/plans/static-site?git_url=${encodeURIComponent(`${GIT}/a/b.git`)}`)).toContain(`value="${GIT}/a/b.git"`);
+      const to = String((await app.inject(`/deploy?git_url=${encodeURIComponent(`${GIT}/a/b.git"><script>`)}`)).headers.location);
+      expect(to).toMatch(/^\/hosting\?git_url=https%3A%2F%2Fgit\.example\.test/);
+      expect((await app.inject({ url: to, headers: { accept: 'text/html' } })).body).not.toContain('<script>');
+      expect(await page(await cookie(STUDENT), `/hosting?git_url=${encodeURIComponent(`${GIT}/a/b.git`)}`)).toContain(`value="${GIT}/a/b.git"`);
     });
   });
 
@@ -307,14 +306,6 @@ suite('services', () => {
     expect(await w.get(r.id)).toMatchObject({ state: 'stopped', stop_reason: 'platform_stopped' });
   });
 
-  it('shows the bell with a number only when Crispr One answered', async () => {
-    const known = await page(await cookie(STUDENT, false, 'person-token'), '/rentals');
-    expect(known).toContain(`href="${ISSUER}/inbox" aria-label="Inbox, 120 unread"`);
-    expect(known).toContain('<b>99+</b>');
-    expect(await page(await cookie(STUDENT, false, 'other'), '/rentals')).toContain('aria-label="Inbox">');
-    expect((await app.inject({ url: '/', headers: { accept: 'text/html' } })).body).not.toContain('class="bell"');
-  });
-
   it('hides a platform that is not connected, and keeps what people have there', async () => {
     const r = await w.up(STUDENT, 'linux-small', { ...LINUX, periods: '9' });
     await w.rentals.stop(STUDENT, r.id);
@@ -328,7 +319,7 @@ suite('services', () => {
     expect((await w.rentals.metering.status()).find((x) => x.backend === 'linux-instances')?.last_error ?? null).toBeNull();
     expect((await w.get(r.id)).state).toBe('stopped');
     for (const b of ['hosting', 'game-lobbies'] as const) w.backends[b] = createOffBackend(b);
-    expect((await app.inject({ url: '/', headers: { accept: 'text/html' } })).body).toContain('Nothing can be rented yet');
+    for (const p of ['/hosting', '/games', '/linux']) expect((await app.inject({ url: p, headers: { accept: 'text/html' } })).body).toContain('is not open yet');
   });
 
   it('makes people with a paying role pay, as the ledger does', () => {
@@ -339,15 +330,15 @@ suite('services', () => {
     const other = await make();
     const c = await cookie(STUDENT);
     const id = randomUUID();
-    const rent = { ...SITE('two-copies'), periods: '2', request_id: id };
-    const both = await Promise.all([form(c, '/plans/static-site/rent', rent), form(c, '/plans/static-site/rent', rent, other)]);
-    expect(both.map((r) => r.headers.location)).toEqual(Array(2).fill(`/rentals/${id}?notice=rented`));
+    const rent = { ...SITE('two-copies'), plan: 'host-small', request_id: id };
+    const both = await Promise.all([form(c, '/hosting', rent), form(c, '/hosting', rent, other)]);
+    expect(both.map((r) => r.headers.location)).toEqual(Array(2).fill(`/rentals?open=${id}&notice=rented#r-${id}`));
     const first = w.rentals;
     w.build();
     const engines = [first, w.rentals];
     const work = () => Promise.all(engines.map(async (e) => { while ((await e.lifecycle.tick()) > 0); await e.metering.pass(); await e.billing.settleDue(); await e.push.pass(); }));
     await work(); w.jump(6); await work();
-    expect(await page(c, `/rentals/${id}`, other)).toContain('st-active');
+    expect(await page(c, `/rentals?open=${id}`, other)).toContain('dotc g');
     await form(c, `/rentals/${id}/stop`, {}, other);
     await work();
     expect(await w.calls(id)).toEqual(['hold:ok:1', 'settle:ok:1']);

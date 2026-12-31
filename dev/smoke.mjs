@@ -21,7 +21,7 @@ export async function signIn(sub, claims) {
   const authorize = (await go('/login')).headers.get('location');
   const back = await go(authorize, { method: 'POST', headers: { 'content-type': 'application/x-www-form-urlencoded' }, body: new URLSearchParams({ username: sub, claims: JSON.stringify(claims) }) });
   await go(back.headers.get('location'));
-  const csrf = /name="csrf" value="([^"]+)"/.exec(await (await go('/')).text())?.[1];
+  const csrf = /name="csrf" value="([^"]+)"/.exec(await (await go('/rentals')).text())?.[1];
   return {
     jar,
     page: async (p) => (await go(p)).text(),
@@ -37,19 +37,19 @@ async function main() {
   check(!!student.jar.rs_session, 'sign-in through the stand-in login');
   const id = randomUUID();
   const app = `smoke-${id.slice(0, 8)}`;
-  const rent = await student.post('/plans/web-app-small/rent', { request_id: id, app, git_url: 'https://git.example.test/a/b.git', env: 'KEY=value', periods: '3' });
-  check(rent.headers.get('location') === `/rentals/${id}?notice=rented`, 'rent a web app');
+  const rent = await student.post('/hosting', { request_id: id, plan: 'host-medium', src: 'git', app, git_url: 'https://git.example.test/a/b.git', env: 'KEY=value' });
+  check(rent.headers.get('location') === `/rentals?open=${id}&notice=rented#r-${id}`, 'order a website');
   let page = '';
-  for (let i = 0; i < 20 && !page.includes('class="st st-active"'); i++) { await sleep(1000); page = await student.page(`/rentals/${id}`); }
-  check(page.includes('class="st st-active"') && page.includes(`https://${app}.${SITES}`), 'it becomes active and shows its address');
+  for (let i = 0; i < 20 && !page.includes('dotc g'); i++) { await sleep(1000); page = await student.page(`/rentals?open=${id}`); }
+  check(page.includes('dotc g') && page.includes(`https://${app}.${SITES}`), 'it becomes active and shows its address');
   const linux = randomUUID();
   const key = `ssh-ed25519 ${Buffer.concat([Buffer.from([0, 0, 0, 11]), Buffer.from('ssh-ed25519'), Buffer.from([0, 0, 0, 32]), Buffer.alloc(32, 9)]).toString('base64')}`;
-  await student.post('/plans/linux-small/rent', { request_id: linux, image: 'debian-12', ssh_public_key: key, periods: '2' });
-  for (let i = 0; i < 20 && !(await student.page(`/rentals/${linux}`)).includes('class="st st-active"'); i++) await sleep(1000);
-  check((await student.page('/rentals')).includes('IdentitiesOnly=yes -p'), 'a Linux machine shows its ssh command');
+  await student.post('/linux', { request_id: linux, plan: 'playground-free', image: 'debian-12', ssh_public_key: key });
+  for (let i = 0; i < 20 && !(await student.page(`/rentals?open=${linux}`)).includes('IdentitiesOnly'); i++) await sleep(1000);
+  check((await student.page(`/rentals?open=${linux}`)).includes('IdentitiesOnly=yes -p'), 'a Linux machine shows its ssh command');
   await student.post(`/rentals/${id}/stop`);
-  page = await student.page(`/rentals/${id}`);
-  check(page.includes('You stopped it') && page.includes('Charged'), 'stopping charges the used part');
+  page = await student.page('/rentals');
+  check(/Ended in the last[^]*Files are preserved/.test(page) && page.includes(app), 'deleting it keeps the data for a week');
 
   const admin = await signIn(randomUUID(), { email: 'admin@example.test', name: 'Admin', roles: ['admin'], acr: 'urn:crisper:mfa' });
   check((await admin.page('/admin')).includes('Kill switches'), 'admin with a second factor');

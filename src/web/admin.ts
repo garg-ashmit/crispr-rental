@@ -3,11 +3,12 @@ import { BACKENDS } from '../config.js';
 import { HttpProblem } from '../problem.js';
 import { PROBLEM_LABEL } from '../rentals/problems.js';
 import { ALL_STATES, LIVE_STATES } from '../rentals/service.js';
-import { BACKEND_LABEL, type PageDeps, type Viewer, back, body, checkCsrf, csrf, helpers, notice, plural, reasonText, requireViewer, resources, send, status, user } from './common.js';
+import { BACKEND_LABEL, type PageDeps, type Viewer, back, body, checkCsrf, csrf, helpers, notice, plural, reasonText, requireViewer, resources, send as sendPage, status, user } from './common.js';
 import { esc } from './layout.js';
 
 export function registerAdmin(app: FastifyInstance, d: PageDeps): void {
   const { when } = helpers(d);
+  const send = (reply: Parameters<typeof sendPage>[0], o: Parameters<typeof sendPage>[1]) => sendPage(reply, { ...o, body: `<div class="adm">${o.body}</div>` });
   const admin = d.rentals.admin;
 
   const requireAdmin = (req: FastifyRequest): Viewer => {
@@ -89,10 +90,11 @@ export function registerAdmin(app: FastifyInstance, d: PageDeps): void {
     return send(reply, {
       title: 'Plans', viewer: v, active: 'admin', body: `<h1>Plans and prices</h1>${tabs}${notice(req)}
       <div class="notice info small">Changes apply to new rentals; running ones keep their terms. We send <b>units</b> to the ledger, and the ledger's own rule decides the tokens per unit. "Tokens shown" must match that rule, or members see a wrong price.</div>
-      ${(await admin.allPlans()).map((p) => `<details class="card"><summary>${esc(p.name)} <span class="tag">${esc(p.display_tokens_per_period)} / ${esc(p.period)}</span>${p.active ? '' : ' <span class="tag">hidden</span>'}<span class="small muted">${esc(resources(p.resources))}</span></summary>
+      ${(await admin.allPlans()).map((p) => `<details class="card"><summary>${esc(BACKEND_LABEL[p.backend])}: ${esc(p.name)} <span class="tag">${esc(p.display_tokens_per_period)} / ${esc(p.period)}</span>${p.active ? '' : ' <span class="tag">hidden</span>'}<span class="small muted">${esc(resources(p.resources))}</span></summary>
         <form method="post" action="/admin/plans/${esc(p.slug)}" class="tools">${csrf(v)}
           <label>Name<input name="name" required maxlength="80" value="${esc(p.name)}"></label><label>Description<textarea name="description" required maxlength="500">${esc(p.description)}</textarea></label>
           <div class="fields">${num(`Units per ${esc(p.period)}`, 'units_per_period', p.units_per_period)}${num(`Tokens shown per ${esc(p.period)}`, 'display_tokens_per_period', p.display_tokens_per_period)}${num(`Longest booking (${esc(p.period)}s)`, 'max_periods', p.max_periods)}
+            <label>Running hours per week (empty: no limit)<input name="weekly_hours" type="number" min="1" max="168" value="${esc(p.weekly_hours)}"></label>
             ${num('CPU (1000 = one)', 'cpu_millicores', p.resources.cpu_millicores)}${num('Memory (MiB)', 'memory_mib', p.resources.memory_mib)}${num('Storage (GiB)', 'storage_gib', p.resources.storage_gib)}${num('Network (Mbit/s)', 'egress_mbps', p.resources.egress_mbps)}${num('Processes', 'max_processes', p.resources.max_processes)}</div>
           <label class="check"><input type="checkbox" name="active"${p.active ? ' checked' : ''}>Offered to members</label>
           <button class="btn btn-dark" type="submit" style="align-self:flex-start">Save</button></form></details>`).join('')}`,

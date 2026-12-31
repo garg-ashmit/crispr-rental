@@ -1,7 +1,6 @@
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
-import { dirname, join } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { join } from 'node:path';
 import Fastify, { LogController, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from 'prom-client';
 import type { Oidc } from './auth/oidc.js';
@@ -10,18 +9,17 @@ import { registerOutboxMetrics } from './outbox/relay.js';
 import { HttpProblem, problemBody } from './problem.js';
 import { ALL_STATES, type Rentals } from './rentals/service.js';
 import { registerAdmin } from './web/admin.js';
-import { registerCatalogue } from './web/catalogue.js';
 import { errorPage } from './web/common.js';
-import { setInbox, setLinks } from './web/layout.js';
+import { ASSETS_DIR, setSite } from './web/layout.js';
+import { registerDocs } from './web/docs.js';
+import { registerOrder } from './web/order.js';
 import { registerRentals } from './web/rentals.js';
 import { registerServices } from './web/services.js';
 import type { BackendMode } from './config.js';
-import type { Unread } from './inbox.js';
 
 /** Over HTTPS the __Host- prefix is used: then no other site below the same domain (such as a student's page) can set this cookie. */
 export const sessionCookie = (secure: boolean) => (secure ? '__Host-rs_session' : 'rs_session');
-const ASSETS_DIR = join(dirname(fileURLToPath(import.meta.url)), '..', 'assets');
-const ASSETS: Record<string, string> = { 'logo-on-light.png': 'image/png', 'logo-on-dark.png': 'image/png', 'montserrat.woff2': 'font/woff2' };
+const ASSETS: Record<string, string> = { 'logo-on-light.png': 'image/png', 'logo-on-dark.png': 'image/png', 'montserrat.woff2': 'font/woff2', 'app.css': 'text/css; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8' };
 
 export interface AppDeps {
   pool: Db;
@@ -39,8 +37,9 @@ export interface AppDeps {
   templateUrl?: string;
   /** Where the sign-out form may lead: the login server. */
   issuer: string;
-  /** The number at the bell. */
-  unread?: Unread;
+  /** The name in the footer, and the public repository. */
+  createdBy?: string;
+  repoUrl?: string;
   /** Campus Git signs its push messages with it. Unset: the address does not exist. */
   pushSecret?: string;
   /** extra readiness checks (name -> check) */
@@ -103,10 +102,9 @@ export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
   });
   registerOutboxMetrics(reg, d.pool);
 
-  // No scripts at all. form-action also covers the redirect after signing out.
-  const csp = `default-src 'none'; style-src 'unsafe-inline'; img-src 'self'; font-src 'self'; form-action 'self' ${new URL(d.issuer).origin}; base-uri 'none'; frame-ancestors 'none'`;
-  if (d.links) setLinks(d.links);
-  setInbox(`${d.issuer}/inbox`);
+  // Only our own script file, nothing inside a page. form-action also covers the redirect after signing out.
+  const csp = `default-src 'none'; script-src 'self'; connect-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob:; font-src 'self'; form-action 'self' ${new URL(d.issuer).origin}; base-uri 'none'; frame-ancestors 'none'`;
+  setSite({ home: d.links?.[0]?.[1] ?? d.issuer, createdBy: d.createdBy, repoUrl: d.repoUrl });
   app.addHook('onRequest', async (req, reply) => {
     reply.header('X-Request-Id', req.id);
     reply.header('Content-Security-Policy', csp);
@@ -129,7 +127,7 @@ export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
     if (s) {
       req.viewer = { sub: s.sub, name: s.name, email: s.email, roles: s.roles, csrf: s.csrf, mfa: s.mfa };
       req.log = req.log.child({ sub: s.sub });
-      if (d.unread && s.access_token && req.method === 'GET' && (req.headers.accept ?? '').includes('text/html')) req.viewer.unread = await d.unread(s.sub, s.access_token);
+      if (req.method === 'GET' && (req.headers.accept ?? '').includes('text/html')) req.viewer.balance = await d.rentals.balance(req.viewer);
     }
   });
 
@@ -164,7 +162,7 @@ export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
   app.get<{ Params: { name: string } }>('/assets/:name', async (req, reply) => {
     const type = ASSETS[req.params.name];
     if (!type) throw new HttpProblem(404, 'not_found', 'Not found');
-    return reply.type(type).header('Cache-Control', 'public, max-age=86400').send(await readFile(join(ASSETS_DIR, req.params.name)));
+    return reply.type(type).header('Cache-Control', (req.query as { v?: string }).v ? 'public, max-age=31536000, immutable' : 'public, max-age=86400').send(await readFile(join(ASSETS_DIR, req.params.name)));
   });
 
   // ---------------------------------------------------------------------------------------------------- sign-in
@@ -189,7 +187,8 @@ export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
   const pages = {
     rentals: d.rentals, ledgerMode: d.ledgerMode, backendModes: d.backendModes, adminRequireMfa: d.adminRequireMfa, displayTz: d.displayTz ?? 'UTC', templateUrl: d.templateUrl,
   };
-  registerCatalogue(app, pages);
+  registerOrder(app, pages);
+  registerDocs(app, pages);
   registerRentals(app, pages);
   registerAdmin(app, pages);
   registerServices(app, { rentals: d.rentals, oidc: d.oidc, pushSecret: d.pushSecret });

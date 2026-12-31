@@ -16,6 +16,12 @@ const LEDGER_PATIENCE_MS = DAY_MS;
 /** Reminders before the data is deleted, in days. */
 const REMIND_DAYS = [3, 1];
 
+/** A week is announced as ending on its last day, and an empty balance gets a few hours, not days. */
+const LAST_DAY_S = 86_400, WEEK_GRACE_S = 6 * 3600;
+const part = (r: Rental, fraction: number, weekMax: number): number => (r.period === 'week' ? Math.min(fraction * periodSeconds(r), weekMax) : fraction * periodSeconds(r));
+/** From here on the last part of a period runs: the warning is sent, and a week can be renewed. */
+export const lastPart = (r: Rental, ends: Date, fraction: number): Date => new Date(ends.getTime() - part(r, fraction, LAST_DAY_S) * 1000);
+
 const refused = (e: unknown): e is BackendError => e instanceof BackendError && e.terminal;
 const isGone = (e: unknown): boolean => e instanceof BackendError && e.status === 404;
 const earliest = (...t: (Date | undefined)[]): Date => new Date(Math.min(...t.filter((x) => x !== undefined).map((x) => x.getTime())));
@@ -109,6 +115,8 @@ export class Lifecycle {
       const p = await this.billing.current(c, r.id);
       if (!p || !this.billing.isOpen(p)) return this.fail(c, r, 'no_period', 'Something went wrong with the tokens. You were not charged.');
       const ends = await this.billing.start(c, r, p, now);
+      if (r.period === 'week') await this.billing.payNow(c, p);
+      await audit(this.k, c, 'system', 'started', r.id);
       return setState(this.k, c, r, 'active', 'backend_running', {
         backend_state: b.state, endpoints: b.endpoints, message: b.message, active_until: ends, started_at: r.started_at ?? now, periods_used: r.periods_used + 1,
         run_first_period: r.periods_used, unbilled_seconds: 0, grace_until: null, backend_failed_at: null, backend_checked_at: now, next_check_at: now,
@@ -167,7 +175,7 @@ export class Lifecycle {
     }
     if (now >= p.ends_at) return this.nextPeriod(c, r, p);
 
-    const warnAt = new Date(p.ends_at.getTime() - this.k.s.expiringFraction * periodSeconds(r) * 1000);
+    const warnAt = lastPart(r, p.ends_at, this.k.s.expiringFraction);
     if (r.state === 'active' && now >= warnAt) {
       if (r.periods_used >= r.periods_planned) return setState(this.k, c, r, 'expiring', 'time_running_out', { next_check_at: this.nextCheck(p) });
       // Looked up once per period, when the last part of it begins.
@@ -188,12 +196,14 @@ export class Lifecycle {
     const now = this.k.now();
     const start = p.ends_at!;
     if (r.periods_used >= r.periods_planned) return this.end(c, r, 'time_used_up', 'Your booked time ended. Your data is kept.');
-    const graceMs = this.k.s.graceFraction * periodSeconds(r) * 1000;
+    const graceMs = part(r, this.k.s.graceFraction, WEEK_GRACE_S) * 1000;
     const graceUntil = new Date(start.getTime() + graceMs);
     try {
       const h = await this.billing.hold(r, p.n + 1);
       const ends = new Date(start.getTime() + periodSeconds(r) * 1000);
       await this.billing.store(c, r.id, h, start, ends);
+      const next = await this.billing.current(c, r.id);
+      if (r.period === 'week' && next) await this.billing.payNow(c, next);
       await setState(this.k, c, r, 'active', 'renewed', {
         active_until: ends, periods_used: r.periods_used + 1, token_exempt: h.free, grace_until: null, next_check_at: now,
       });

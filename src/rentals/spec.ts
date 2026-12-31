@@ -11,7 +11,8 @@ import { parseSshKey } from './sshkey.js';
 export const FALLBACK_IMAGES: Image[] = [{ id: 'ubuntu-24.04', name: 'Ubuntu 24.04', note: '' }, { id: 'debian-12', name: 'Debian 12', note: '' }];
 
 const APP = /^[a-z][a-z0-9-]{1,30}[a-z0-9]$/;
-const RESERVED_APPS = new Set(['www', 'api', 'admin', 'auth', 'login', 'mail', 'git', 'crispr', 'crisper', 'status', 'traefik', 'dashboard', 'registry']);
+const RESERVED_APPS = new Set(['www', 'api', 'admin', 'auth', 'login', 'mail', 'git', 'crispr', 'crisper', 'status', 'traefik', 'dashboard', 'registry',
+  'one', 'crispr-one', 'rentals', 'library', 'drop', 'news', 'staff', 'games', 'minecraft', 'authbahn', 'vanika', 'account', 'signin', 'sign-in', 'password', 'help', 'support']);
 // https only and no user:password@, which would end up in records and build logs.
 const GIT_URL = /^https:\/\/[a-z0-9.-]+(:\d{1,5})?\/[^\s'"`$;|&<>\\@]+$/i;
 const GIT_REF = /^[A-Za-z0-9][A-Za-z0-9._\-/]{0,199}$/;
@@ -22,6 +23,30 @@ const RESERVED_ENV = new Set(['PORT', 'KUBERNETES_SERVICE_HOST', 'KUBERNETES_SER
 
 const bad = (detail: string) => new HttpProblem(400, 'invalid_request', 'Please check the form', detail);
 const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+
+// Public registries only: a host with a dot, no port, no address in numbers. The platform refuses its own registry itself.
+const IMAGE = /^(?=.{3,250}$)[a-z0-9]([a-z0-9._-]*[a-z0-9])?(\/[a-z0-9]([a-z0-9._-]*[a-z0-9])?)*(:[A-Za-z0-9_][A-Za-z0-9._-]{0,127})?(@sha256:[0-9a-f]{64})?$/;
+
+export const APP_RULE = 'Use 3 to 32 lowercase letters, digits or hyphens, starting with a letter.';
+/** Why this name cannot be part of an address; undefined: it can. Whether it is taken is another question. */
+export function nameProblem(app: string): string | undefined {
+  if (!APP.test(app) || app.includes('--')) return `This name cannot be used. ${APP_RULE}`;
+  return RESERVED_APPS.has(app) ? 'This name is reserved. Choose another one.' : undefined;
+}
+
+/** Where hosting gets a finished image. */
+export function parseImage(input: Record<string, unknown>): { image: string; port: number } {
+  let image = str(input.docker_image).replace(/^https?:\/\//, '');
+  if (!image) throw bad('Enter the address of the Docker image.');
+  const parts = image.split('/');
+  if (parts.length === 1) image = `docker.io/library/${image}`;
+  else if (!/[.:]/.test(parts[0]!) && parts[0] !== 'localhost') image = `docker.io/${image}`;
+  const host = image.split('/')[0]!;
+  if (!IMAGE.test(image) || !/^([a-z0-9-]+\.)+[a-z]{2,}$/.test(host)) throw bad('The image address must look like docker.io/name/app:1.0 and point to a public registry.');
+  const port = str(input.port) === '' ? 8080 : Number(str(input.port));
+  if (!Number.isInteger(port) || port < 1024 || port > 65535) throw bad('The application port must be a number from 1024 to 65535. Ports below 1024 require administrator rights, which are not available.');
+  return { image, port };
+}
 
 /** Where hosting gets the code. */
 export function parseSource(input: Record<string, unknown>): { git_url: string; git_ref?: string; root_dir?: string } {
@@ -37,17 +62,18 @@ export function parseSource(input: Record<string, unknown>): { git_url: string; 
 }
 
 /** `offer`: what the platform has at the moment. */
-export function buildSpec(backend: string, input: Record<string, unknown>, offer: { games?: Game[]; images?: Image[] } = {}, appsDomain = 'apps.example.test'): { spec: Record<string, unknown>; label: string; claim?: string } {
+export function buildSpec(backend: string, input: Record<string, unknown>, offer: { games?: Game[]; images?: Image[]; excluded?: string[] } = {}, appsDomain = 'apps.example.test'): { spec: Record<string, unknown>; label: string; claim?: string } {
   if (backend === 'hosting') {
     const app = str(input.app).toLowerCase();
-    if (!APP.test(app) || app.includes('--')) throw bad('The site name must be 3 to 32 lowercase letters, digits or single hyphens, starting with a letter.');
-    if (RESERVED_APPS.has(app)) throw bad('That site name is reserved.');
-    return { spec: { app, ...parseSource(input), port: 8080 }, label: `${app}.${appsDomain}`, claim: app };
+    const problem = nameProblem(app);
+    if (problem) throw bad(problem);
+    return { spec: { app, ...(input.src === 'image' ? parseImage(input) : { ...parseSource(input), port: 8080 }) }, label: `${app}.${appsDomain}`, claim: app };
   }
   if (backend === 'linux-instances') {
     const images = offer.images ?? FALLBACK_IMAGES;
     const image = images.find((i) => i.id === str(input.image));
     if (!image) throw bad(images.length ? `Pick a system: ${images.map((i) => i.name).join(', ')}.` : 'No system can be chosen at the moment. Please try again later.');
+    if (offer.excluded?.includes(image.id)) throw bad(`${image.name} requires a larger plan.`);
     const key = parseSshKey(str(input.ssh_public_key));
     if ('error' in key) throw bad(key.error);
     return { spec: { image: image.id, ssh_public_key: key.key }, label: image.name };

@@ -8,7 +8,10 @@ export type RentalState = 'requested' | 'provisioning' | 'active' | 'expiring' |
 /** Uses compute, or is about to. */
 export const LIVE_STATES: RentalState[] = ['requested', 'provisioning', 'active', 'expiring'];
 export const ALL_STATES: RentalState[] = [...LIVE_STATES, 'stopped', 'failed', 'deleted'];
-export const PERIOD_SECONDS = { hour: 3600, day: 86_400 } as const;
+export const PERIOD_SECONDS = { hour: 3600, day: 86_400, week: 604_800 } as const;
+export type Period = keyof typeof PERIOD_SECONDS;
+/** What the member rented it as. For the platform a website and a game server are the same. */
+export type Kind = 'website' | 'game' | 'linux' | 'room';
 export const DAY_MS = 86_400_000;
 /** "No next check": rentals an admin locked wait for the admin. */
 export const NEVER = new Date('9999-01-01T00:00:00Z');
@@ -16,7 +19,9 @@ export const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{1
 
 export interface Plan {
   id: string; slug: string; backend: BackendName; name: string; description: string; resources: PlanObject;
-  period: 'hour' | 'day'; ledger_reason: string; units_per_period: number; display_tokens_per_period: number; max_periods: number;
+  period: Period; ledger_reason: string; units_per_period: number; display_tokens_per_period: number; max_periods: number;
+  /** Linux: running hours in one calendar week. */
+  weekly_hours: number | null; excluded_images: string[];
   active: boolean; sort_order: number;
 }
 
@@ -38,8 +43,9 @@ export interface Rental {
   delete_requested: boolean; deleted_at: Date | null; unbilled_seconds: number; backend_checked_at: Date | null;
   stop_requested_at: Date | null; stop_request: StopRequest | null; admin_locked: boolean; env_names: string[]; claim_name: string | null;
   deletion_notices: number; backend_failed_at: Date | null; delete_requested_at: Date | null;
+  kind: Kind; weekly_hours: number | null;
   // the terms agreed when renting
-  period: 'hour' | 'day'; units_per_period: number; price_per_period: number; ledger_reason: string; max_periods: number; resources: PlanObject;
+  period: Period; units_per_period: number; price_per_period: number; ledger_reason: string; max_periods: number; resources: PlanObject;
   plan_name: string; plan_slug: string;
 }
 
@@ -62,6 +68,7 @@ export interface Settings {
   graceFraction: number;
   provisionTimeoutSeconds: number;
   rentalsPaused: boolean;
+  /** Kept after the end of a term, and how long a last copy can be used. */
   stoppedKeepDays: number;
   failedKeepDays: number;
   autoExport: boolean;
@@ -107,7 +114,7 @@ export async function lockRental(c: Q, id: string, skipLocked = false): Promise<
   return (await c.query<Rental>(`${RENTAL_SELECT} WHERE r.id = $1 FOR UPDATE OF r${skipLocked ? ' SKIP LOCKED' : ''}`, [id])).rows[0];
 }
 
-export const periodSeconds = (r: { period: 'hour' | 'day' }): number => PERIOD_SECONDS[r.period];
+export const periodSeconds = (r: { period: Period }): number => PERIOD_SECONDS[r.period];
 
 /** How many more periods the member may book from here. A plan with a maximum run time also counts what this run already used. */
 export function bookable(r: Pick<Rental, 'max_periods' | 'periods_planned' | 'periods_used' | 'run_first_period' | 'period' | 'resources'>): number {

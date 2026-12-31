@@ -4,7 +4,8 @@ import { createHash, randomUUID } from 'node:crypto';
 import { createServer } from 'node:http';
 import { exportJWK, generateKeyPair, SignJWT } from 'jose';
 
-const ISS = 'http://localhost:18401', APP = 'http://localhost:18400', BACK = `${APP}/auth/callback`;
+// Another port: DEMO_PORT=18500 npm run demo   (the login page is one above it)
+const PORT = Number(process.env.DEMO_PORT ?? 18400), ISS = `http://localhost:${PORT + 1}`, APP = `http://localhost:${PORT}`, BACK = `${APP}/auth/callback`;
 const { publicKey, privateKey } = await generateKeyPair('ES256'), jwk = { ...(await exportJWK(publicKey)), kid: 'demo', alg: 'ES256', use: 'sig' }, codes = new Map();
 const sign = (claims, aud, sub) => new SignJWT(claims).setProtectedHeader({ alg: 'ES256', kid: 'demo' }).setIssuer(ISS).setAudience(aud).setSubject(sub).setIssuedAt().setExpirationTime('10m').sign(privateKey);
 const MFA = 'urn:crisper:mfa', PEOPLE = [
@@ -37,12 +38,12 @@ createServer(async (q, r) => {
     return json({ id_token: await sign({ ...c.claims, nonce: c.nonce }, c.aud, c.sub), access_token: await sign(c.claims, 'urn:crisper:api', c.sub), expires_in: 600 });
   }
   json({ error: 'not_found' }, 404);
-}).listen(18401, '127.0.0.1');
+}).listen(PORT + 1, '127.0.0.1');
 
 // Only what the demo needs: no setting of another installation in this terminal may slip in.
 for (const k of Object.keys(process.env)) if (/^(OIDC|LEDGER|BACKEND|AMQP|S3|PUSH|IDENTITY|COOKIE)_|^(ENV_NAME|PUBLIC_URL|PORT|CAMPUS_GIT_URL|APPS_DOMAIN)$/.test(k)) delete process.env[k];
 Object.assign(process.env, {
-  DATABASE_URL: 'postgres://postgres:test@127.0.0.1:55432/rental', LISTEN_HOST: '127.0.0.1', OIDC_ISSUER: ISS, LOG_LEVEL: process.env.LOG_LEVEL ?? 'warn',
+  DATABASE_URL: 'postgres://postgres:test@127.0.0.1:55432/rental', LISTEN_HOST: '127.0.0.1', PORT: String(PORT), PUBLIC_URL: APP, DISPLAY_TZ: process.env.DISPLAY_TZ ?? 'Asia/Kolkata', OIDC_ISSUER: ISS, LOG_LEVEL: process.env.LOG_LEVEL ?? 'warn',
   PORTAL_LINKS: JSON.stringify([['Crispr One', `${APP}/`], ['Rentals', `${APP}/`]]),
 });
 await import('../src/server.ts');

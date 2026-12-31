@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import { sessionCookie } from '../src/app.js';
 import { createHttpBackend, parseEndpoints, parseImages } from '../src/backends/http.js';
@@ -6,7 +7,6 @@ import { Poison, withRetries } from '../src/events/consumer.js';
 import { createHttpLedger, LedgerError } from '../src/ledger/client.js';
 import { HttpProblem } from '../src/problem.js';
 import { loadConfig } from '../src/config.js';
-import { createUnread } from '../src/inbox.js';
 import { clientCredentials } from '../src/oauth.js';
 import { billable } from '../src/rentals/billing.js';
 import { buildSpec, parseEnvLines } from '../src/rentals/spec.js';
@@ -180,22 +180,6 @@ describe('events that cannot be handled yet', () => {
   });
 });
 
-describe('the number at the bell', () => {
-  it('is asked once in 30 seconds, and missing when the answer is slow, wrong or refused', async () => {
-    let t = 0;
-    const { f, calls } = fakeFetch(() => ({ status: 200, body: { unread: 3 } }));
-    const unread = createUnread('http://id', { fetch: f, now: () => t });
-    expect([await unread('a', 'tok'), await unread('a', 'tok')]).toEqual([3, 3]);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]).toMatchObject({ url: 'http://id/v1/inbox/unread-count', headers: { authorization: 'Bearer tok' } });
-    t = 31_000;
-    await unread('a', 'tok');
-    expect(calls).toHaveLength(2);
-    for (const r of [{ status: 401 }, { status: 200, body: { unread: -1 } }, { status: 200, body: { unread: 'x' } }]) expect(await createUnread('http://id', { fetch: fakeFetch(() => r).f })('a', 't')).toBeUndefined();
-    const never = ((_u: string, i: RequestInit) => new Promise((_r, no) => { i.signal!.addEventListener('abort', () => no(new Error('time'))); })) as unknown as typeof fetch;
-    expect(await createUnread('http://id', { fetch: never, timeoutMs: 20 })('a', 't')).toBeUndefined();
-  });
-});
 
 describe('http ledger client', () => {
   it('shows what can be spent, not what is already reserved', async () => {
@@ -298,5 +282,28 @@ describe('http backend driver', () => {
 describe('html escaping', () => {
   it('escapes everything that could break out', () => {
     expect(esc(`<script>"x"&'y'</script>`)).toBe('&lt;script&gt;&quot;x&quot;&amp;&#39;y&#39;&lt;/script&gt;');
+  });
+});
+
+describe('settings', () => {
+  it('that the code reads are all handed over by the compose file', () => {
+    const compose = readFileSync(new URL('../deploy/docker-compose.yml', import.meta.url), 'utf8');
+    const read = new Set([...readFileSync(new URL('../src/config.ts', import.meta.url), 'utf8').matchAll(/env\.([A-Z][A-Z0-9_]+)|req\(env, '([A-Z0-9_]+)'\)/g)].map((m) => m[1] ?? m[2]!));
+    // Fixed in the image or only for a developer's machine.
+    const own = new Set(['PORT', 'LISTEN_HOST', 'COOKIE_SECURE', 'LEDGER_STUB_START_BALANCE', 'STUB_PROVISION_SECONDS', 'LIFECYCLE_INTERVAL_MS', 'METERING_INTERVAL_MS',
+      // Part of the contract, or nobody needed another value yet: the built-in one counts.
+      'OIDC_SCOPES', 'OIDC_AUDIENCE', 'LEDGER_CLIENT_ID', 'BACKEND_CLIENT_ID', 'BACKEND_AUDIENCE', 'EXPIRING_FRACTION', 'MAX_RENTALS_CREATED_PER_HOUR', 'MAX_ABUSE_REPORTS_PER_HOUR', 'PROVISION_TIMEOUT_SECONDS',
+      'FAILED_KEEP_DAYS', 'AUTO_EXPORT_BEFORE_DELETE', 'USAGE_KEEP_DAYS', 'S3_FORCE_PATH_STYLE', 'AMQP_QUEUE', 'AMQP_EXCHANGE', 'AMQP_DLX', 'OUTBOX_RETENTION_DAYS']);
+    expect([...read].filter((n) => !own.has(n) && !new RegExp(`^\\s+${n}:`, 'm').test(compose))).toEqual([]);
+  });
+
+  it('allow student sites on a domain of their own, or on exactly "students." below ours', () => {
+    const base = {
+      ENV_NAME: 'prod', PUBLIC_URL: 'https://rent.our.example', DATABASE_URL: 'x', OIDC_ISSUER: 'https://one.our.example', OIDC_CLIENT_ID: 'a', IDENTITY_URL: 'http://id', LEDGER_MODE: 'http', LEDGER_URL: 'http://l', LEDGER_CLIENT_SECRET: 's',
+      AMQP_URL: 'amqp://x', PORTAL_LINKS: '[["Crispr One","https://one.our.example/"]]', BACKEND_HOSTING_MODE: 'http', BACKEND_HOSTING_URL: 'https://h', BACKEND_CLIENT_SECRET: 's',
+    };
+    const refused = (d: string) => { try { loadConfig({ ...base, APPS_DOMAIN: d }); return false; } catch (e) { return (e as Error).message.includes('APPS_DOMAIN'); } };
+    expect(['sites.example', 'student.sites.test', 'students.our.example'].map(refused)).toEqual([false, false, false]);
+    expect(['our.example', 'student.our.example', 'x.students.our.example', 'rent.our.example', 'example'].map(refused)).toEqual([true, true, true, true, true]);
   });
 });

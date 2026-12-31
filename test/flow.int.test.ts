@@ -335,7 +335,7 @@ suite('rental core', () => {
       await w.pass(HOUR);
       await w.pass(15 * DAY, HOUR, false);
       const after = (await events()).slice(-5);
-      const until = new Date(r.active_until!.getTime() + 14 * DAY * 1000).toISOString();
+      const until = new Date(r.active_until!.getTime() + 7 * DAY * 1000).toISOString();
       expect(after.map((e) => [e.state, e.reason, e.delete_after])).toEqual([
         ['expiring', 'time_running_out', undefined], ['stopped', 'time_used_up', until], ['expiring', 'data_deleted_soon', until], ['expiring', 'data_deleted_soon', until], ['deleted', 'kept_long_enough', undefined],
       ]);
@@ -349,17 +349,17 @@ suite('rental core', () => {
       for (const x of [a, b]) await w.rentals.stop(STUDENT, x.id);
       await w.drain();
       await w.rentals.resume(STUDENT, b.id, 9);
-      w.jump(13 * DAY + HOUR);
+      w.jump(6 * DAY + HOUR);
       await w.rentals.lifecycle.step(a.id);
       await w.rentals.lifecycle.step(a.id);
       await w.drain();
       expect((await events()).filter((e) => e.reason === 'data_deleted_soon').length).toBe(1);
     });
 
-    it('deletes after 14 days, with a last export first', async () => {
+    it('deletes after 7 days, with a last export first', async () => {
       const r = await w.up(STUDENT, 'linux-small', { ...LINUX, periods: '1' });
       await w.pass(HOUR);
-      await w.pass(13 * DAY, DAY, false);
+      await w.pass(6 * DAY, DAY, false);
       expect((await w.get(r.id)).state).toBe('stopped');
       await w.pass(DAY + HOUR, 1800, false);
       expect(await w.get(r.id)).toMatchObject({ state: 'deleted', spec: {}, claim_name: null });
@@ -380,7 +380,7 @@ suite('rental core', () => {
       w.backends['linux-instances'].export = async () => { throw new Error('nobody should ask'); };
       await expect(w.rentals.startExport(STUDENT, r.id)).rejects.toMatchObject({ status: 404 });
       await w.pass(HOUR);
-      await w.pass(14 * DAY + HOUR, DAY, false);
+      await w.pass(7 * DAY + HOUR, DAY, false);
       expect((await w.get(r.id)).state).toBe('deleted');
       expect(await w.rentals.exports.list(r.id)).toEqual([]);
     });
