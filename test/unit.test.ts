@@ -293,13 +293,13 @@ describe('settings', () => {
     expect([...read].filter((n) => !own.has(n) && !new RegExp(`^\\s+${n}:`, 'm').test(compose))).toEqual([]);
   });
 
-  it('allow student sites on a domain of their own, or on exactly "students." below ours', () => {
+  it('allow student sites only on a domain of their own, never below ours', () => {
     const base = {
       ENV_NAME: 'prod', PUBLIC_URL: 'https://rent.our.example', DATABASE_URL: 'x', OIDC_ISSUER: 'https://one.our.example', OIDC_CLIENT_ID: 'a', IDENTITY_URL: 'http://id', LEDGER_MODE: 'http', LEDGER_URL: 'http://l', LEDGER_CLIENT_SECRET: 's',
       AMQP_URL: 'amqp://x', PORTAL_LINKS: '[["Crispr One","https://one.our.example/"]]', BACKEND_HOSTING_MODE: 'http', BACKEND_HOSTING_URL: 'https://h', BACKEND_CLIENT_SECRET: 's',
     };
     const refused = (d: string) => { try { loadConfig({ ...base, APPS_DOMAIN: d }); return false; } catch (e) { return (e as Error).message.includes('APPS_DOMAIN'); } };
-    expect(['sites.example', 'student.sites.test', 'students.our.example'].map(refused)).toEqual([false, false, false]);
-    expect(['our.example', 'student.our.example', 'x.students.our.example', 'rent.our.example', 'example'].map(refused)).toEqual([true, true, true, true, true]);
+    expect(['sites.example', 'student.sites.test'].map(refused)).toEqual([false, false]);
+    expect(['our.example', 'students.our.example', 'x.students.our.example', 'rent.our.example', 'example'].map(refused)).toEqual(Array(5).fill(true));
   });
 });

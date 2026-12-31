@@ -139,9 +139,7 @@ function productionProblems(c: Config, env: NodeJS.ProcessEnv): string[] {
   if (c.backends.hosting.mode === 'http') {
     // Student sites run a stranger's scripts. On a neighbour of our own address these could set cookies for it and look like us.
     const ours = [c.publicUrl, c.oidc.issuer, ...c.links.map(([, u]) => u)].map(site);
-    // The one exception is exactly "students." below our own domain. Our cookies carry __Host-, which a neighbour cannot set, and every form its own token.
-    const separate = !['localhost', ...ours].some((d) => under(c.appsDomain, d) || under(d, c.appsDomain));
-    need(env.APPS_DOMAIN && (separate || ours.some((d) => c.appsDomain === `students.${d}`)), 'APPS_DOMAIN must be a separate domain for student sites, or exactly students.<our domain>');
+    need(env.APPS_DOMAIN && !['localhost', ...ours].some((d) => under(c.appsDomain, d) || under(d, c.appsDomain)), 'APPS_DOMAIN must be a separate domain for student sites, not one of the platform itself');
   }
   return bad;
 }
