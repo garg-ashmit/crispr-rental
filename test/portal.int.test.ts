@@ -36,14 +36,36 @@ suite('for other apps, documentation and the game server', () => {
   describe('admin API', () => {
     it('is only for an admin whose second factor is a few minutes old', async () => {
       expect((await call('GET', '/v1/admin/settings', undefined)).statusCode).toBe(401);
+      const reads = ['/v1/admin/settings', '/v1/admin/rentals', '/v1/admin/reports', '/v1/admin/controls'], writes = [['PATCH', '/v1/admin/limits'], ['PATCH', '/v1/admin/plans/host-small'], ['PATCH', '/v1/admin/services/hosting'], ['POST', '/v1/admin/rentals/x/stop'], ['POST', '/v1/admin/reports/x'], ['POST', '/v1/admin/controls']] as const;
       for (const [o, code] of [[{ roles: ['moderator'] }, 'forbidden'], [{ roles: ['student'] }, 'forbidden'], [{ acr: undefined }, 'second_factor_required'], [{ auth_time: sec() - 601 }, 'fresh_sign_in_required'], [{ auth_time: undefined }, 'fresh_sign_in_required']] as const) {
-        for (const [m, p] of [['GET', '/v1/admin/settings'], ['PATCH', '/v1/admin/limits'], ['PATCH', '/v1/admin/plans/host-small'], ['PATCH', '/v1/admin/services/hosting']] as const) {
-          const r = await call(m, p, await admin(o), m === 'PATCH' ? { places: 1 } : undefined);
-          expect([p, r.statusCode, r.json().code]).toEqual([p, 403, code]);
-        }
+        for (const p of reads) { const r = await call('GET', p, await admin(o)); expect([p, r.statusCode]).toEqual([p, code === 'fresh_sign_in_required' ? 200 : 403]); }      // looking needs no fresh code
+        for (const [m, p] of writes) { const r = await call(m, p, await admin(o), { places: 1, scope: '*', do: 'pause', reason: 'test' }); expect([p, r.statusCode, r.json().code]).toEqual([p, 403, code]); }
       }
       expect((await call('GET', '/v1/admin/settings', await token({ roles: ['admin'], acr: MFA, auth_time: sec() }, 'urn:crisper:rental'))).statusCode).toBe(401);
       expect((await app.inject({ url: '/v1/admin/settings', headers: { authorization: `Bearer ${await admin()}`, 'x-forwarded-for': '10.9.9.9' } })).statusCode).toBe(404);
+    });
+
+    it('finds, stops, unlocks and deletes a rental, with the reason in the log', async () => {
+      const r = await w.up(STUDENT, 'host-small', SITE('busy')), list = async (q = '') => (await call('GET', `/v1/admin/rentals${q}`, await admin())).json(), doit = async (what: string, body: object = { reason: 'Mining coins' }) => call('POST', `/v1/admin/rentals/${r.id}/${what}`, await admin(), body);
+      expect((await list()).items).toEqual([expect.objectContaining({ id: r.id, backend: 'hosting', owner_sub: STUDENT.sub, locked: false, can: ['stop'], problem: null })]);
+      expect((await list('?backend=linux-instances')).items).toEqual([]); expect((await list(`?owner=${OTHER.sub}`)).items).toEqual([]); expect((await list('?problems=1')).items).toEqual([]);
+      expect((await doit('stop', { reason: '' })).statusCode).toBe(400); expect((await doit('delete')).statusCode).toBe(409); expect((await doit('explode')).statusCode).toBe(404);
+      expect((await doit('stop')).statusCode).toBe(200); await w.rentals.lifecycle?.step?.(r.id);
+      const now = (await list()).items[0]; expect(now).toMatchObject({ locked: true }); expect(now.can).toContain('unlock');
+      expect((await doit('unlock')).statusCode).toBe(200); expect((await list()).items[0].locked).toBe(false);
+      const log = (await w.pool.query(`SELECT actor_sub, action FROM audit_log WHERE rental_id = $1 AND actor_sub = $2`, [r.id, ADMIN.sub])).rows.map((x) => x.action); expect(log).toContain('admin_unlock');
+    });
+
+    it('closes an abuse report and pauses a platform', async () => {
+      const r = await w.up(STUDENT, 'host-small', SITE('bad')); await w.rentals.admin.report(OTHER, { target: r.id, detail: 'It copies the sign-in page.', category: 'phishing' });
+      const open = async (s = 'open') => (await call('GET', `/v1/admin/reports?state=${s}`, await admin())); const [a] = (await open()).json().items;
+      expect(a).toMatchObject({ category: 'phishing', rental: { id: r.id } }); expect((await open()).body).not.toContain(OTHER.sub);                                 // who reported stays out
+      expect((await call('POST', `/v1/admin/reports/${a.id}`, await admin(), { do: 'burn', note: 'x' })).statusCode).toBe(400);
+      expect((await call('POST', `/v1/admin/reports/${a.id}`, await admin(), { do: 'stop', note: 'Right, stopped' })).statusCode).toBe(200);
+      expect((await open()).json().items).toEqual([]); expect((await open('resolved')).json().items[0]).toMatchObject({ resolution: 'Right, stopped' });
+      const sw = async (b: object) => (await call('POST', '/v1/admin/controls', await admin(), b)); const hosting = (x: { items: { scope: string }[] }) => x.items.find((c) => c.scope === 'hosting');
+      expect(hosting((await sw({ scope: 'hosting', do: 'pause', reason: 'Maintenance' })).json())).toMatchObject({ paused: true, reason: 'Maintenance' }); expect((await sw({ scope: 'nothing', do: 'pause', reason: 'abc' })).statusCode).toBe(400);
+      expect(hosting((await sw({ scope: 'hosting', do: 'open' })).json())).toMatchObject({ paused: false });
     });
 
     it('changes prices for new terms, and never what somebody has', async () => {
