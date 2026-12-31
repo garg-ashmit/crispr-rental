@@ -43,7 +43,7 @@ createServer(async (q, r) => {
 // Only what the demo needs: no setting of another installation in this terminal may slip in.
 for (const k of Object.keys(process.env)) if (/^(OIDC|LEDGER|BACKEND|AMQP|S3|IDENTITY|COOKIE)_|^(ENV_NAME|PUBLIC_URL|PORT|APPS_DOMAIN)$/.test(k)) delete process.env[k];
 Object.assign(process.env, {
-  DATABASE_URL: 'postgres://postgres:test@127.0.0.1:55432/rental', LISTEN_HOST: '127.0.0.1', PORT: String(PORT), GAMES_URL: process.env.GAMES_URL ?? 'https://games.example.org', MINECRAFT_ADDRESS: 'minecraft.example.org', SITE_SLEEP_MINUTES: '180', LINUX_SLEEP_MINUTES: '30', CREATED_BY: 'the club', REPO_URL: 'https://github.com/garg-ashmit/crispr-rental', PUBLIC_URL: APP, DISPLAY_TZ: process.env.DISPLAY_TZ ?? 'Asia/Kolkata', OIDC_ISSUER: ISS, LOG_LEVEL: process.env.LOG_LEVEL ?? 'warn',
+  DATABASE_URL: process.env.DEMO_DB ?? 'postgres://postgres:test@127.0.0.1:55432/rental', LISTEN_HOST: '127.0.0.1', PORT: String(PORT), GAMES_URL: process.env.GAMES_URL ?? 'https://games.example.org', MINECRAFT_ADDRESS: 'minecraft.example.org', SITE_SLEEP_MINUTES: '180', LINUX_SLEEP_MINUTES: '30', CREATED_BY: process.env.CREATED_BY ?? 'the club', REPO_URL: 'https://github.com/garg-ashmit/crispr-rental', PUBLIC_URL: APP, DISPLAY_TZ: process.env.DISPLAY_TZ ?? 'Asia/Kolkata', OIDC_ISSUER: ISS, LOG_LEVEL: process.env.LOG_LEVEL ?? 'warn',
   PORTAL_LINKS: JSON.stringify([['Crispr One', `${APP}/`], ['Rentals', `${APP}/`]]),
 });
 await import('../src/server.ts');
