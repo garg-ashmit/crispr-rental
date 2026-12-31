@@ -16,6 +16,9 @@ import { PushDeploys } from './push.js';
 import { FALLBACK_IMAGES, buildSpec, nameProblem, parseEnvLines, parseImage, parseSource } from './spec.js';
 import { lastPart, pausable } from './lifecycle.js';
 import { Hours } from './hours.js';
+import { Listings } from './listings.js';
+import type { Scanner } from '../storage/scan.js';
+import type { FileStore } from '../storage/store.js';
 import { Places, type QueueEntry, TURN_MINUTES } from './places.js';
 import {
   type BillingPeriod, type Core, type Kind, type Log, type Plan, type Rental, type Settings, type StopRequest, type User,
@@ -61,9 +64,10 @@ export class Rentals {
   readonly push: PushDeploys;
   readonly hours: Hours;
   readonly places: Places;
+  readonly listings: Listings;
 
   constructor(o: {
-    pool: Db; lockPool: Db; ledger: Ledger; backends: Record<BackendName, Backend>; settings: Settings; registry: Registry; s3?: S3Settings;
+    pool: Db; lockPool: Db; ledger: Ledger; backends: Record<BackendName, Backend>; settings: Settings; registry: Registry; s3?: S3Settings; files?: FileStore; scanner?: Scanner;
     now?: () => Date; log?: Log;
   }) {
     const registers = [o.registry];
@@ -76,6 +80,7 @@ export class Rentals {
     this.exports = new Exports(this.k, o.s3);
     this.hours = new Hours(this.k);
     this.places = new Places(this.k);
+    this.listings = new Listings(this.k, o.files, o.scanner);
     this.lifecycle = new Lifecycle(this.k, this.billing, this.exports, this.hours);
     this.metering = new Metering(this.k, this.hours);
     this.admin = new Admin(this.k, this.lifecycle);
@@ -347,6 +352,7 @@ export class Rentals {
         if ((await c.query('SELECT 1 FROM rentals WHERE claim_name = $1', [claim])).rowCount) throw new HttpProblem(409, 'name_taken', 'The name was taken in the meantime', 'Download the backup and deploy it under another name.');
       }
       await this.insert(c, u, plan, { id: requestId, kind: r.kind, spec: r.spec, label: r.label, claim, periods: 1, from: { rental: id, exportId: copy?.backend_export_id ?? null } });
+      await this.listings.move(c, id, requestId);
     });
     return requestId;
   }
@@ -747,6 +753,7 @@ export class Rentals {
     await this.k.pool.query('UPDATE rentals SET owner_email = NULL WHERE owner_sub = $1 AND owner_email IS NOT NULL', [sub]);
     await this.k.pool.query('UPDATE abuse_reports SET reporter_sub = NULL, updated_at = $2 WHERE reporter_sub = $1', [sub, this.k.now()]);
     await this.k.pool.query(`UPDATE rentals SET purge_copy = true, stop_reason = 'account_closed' WHERE owner_sub = $1 AND state = 'deleted' AND kept_until IS NOT NULL`, [sub]);
+    await this.listings.forget(sub);
     await this.k.pool.query('DELETE FROM queue_entries WHERE owner_sub = $1', [sub]);
     await this.k.pool.query('DELETE FROM running_hours WHERE owner_sub = $1', [sub]);
     await this.k.pool.query('DELETE FROM sessions WHERE sub = $1', [sub]);

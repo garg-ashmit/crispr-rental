@@ -102,6 +102,13 @@ services:
       S3_ACCESS_KEY: ${S3_ACCESS_KEY:-}
       S3_SECRET_KEY: ${S3_SECRET_KEY:-}
       S3_EXPORTS_BUCKET: ${S3_EXPORTS_BUCKET:-exports}
+      # Game files of listings: their own bucket and a key that may write there, and the virus scanner. Without all of it the form takes no files.
+      UPLOADS_S3_ACCESS_KEY: ${UPLOADS_S3_ACCESS_KEY:-}
+      UPLOADS_S3_SECRET_KEY: ${UPLOADS_S3_SECRET_KEY:-}
+      UPLOADS_S3_BUCKET: ${UPLOADS_S3_BUCKET:-rental-uploads}
+      CLAMAV_HOST: ${CLAMAV_HOST:-}
+      CLAMAV_PORT: ${CLAMAV_PORT:-3310}
+      GAMES_URL: ${GAMES_URL:-}
       # Platforms that can fill a new rental from a copy, for example "hosting,linux-instances". Empty: copies can only be downloaded.
       RESTORE_FROM_COPY: ${RESTORE_FROM_COPY:-}
       # Policy

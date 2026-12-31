@@ -16,6 +16,8 @@ export interface PageDeps {
   displayTz: string;
   /** The static-site template repository, once it is published. */
   templateUrl?: string;
+  /** The game server with the two games of the club. */
+  gamesUrl?: string;
 }
 
 declare module 'fastify' {
@@ -29,6 +31,10 @@ const NOTICES: Record<string, string> = {
   env_lost: 'Your rental was requested, but the platform did not answer in time to take your variables. Set them again below once it is running.',
   resumed: 'The service is starting. This page updates by itself.',
   stopped: 'Deleted. A backup is kept for 7 days under "Ended in the last 7 days".',
+  listing_sent: 'Sent. A moderator reviews the entry before it is published.',
+  listing_removed: 'The listing was removed. The service continues to run.',
+  listing_failed: 'Your service was ordered, but the listing could not be saved. Open Edit under "Your listings" and try again.',
+  decided: 'Done. The decision was recorded.',
   paused: 'Paused. Files are preserved.',
   unpaused: 'The instance is starting.',
   queued: 'You joined the queue. No tokens are charged while you wait. This page shows when it is your turn.',
@@ -88,9 +94,10 @@ export function requireViewer(req: FastifyRequest): Viewer {
   return req.viewer;
 }
 
-export function checkCsrf(req: FastifyRequest): Viewer {
+/** `fields`: of a form with files, which is not in req.body. */
+export function checkCsrf(req: FastifyRequest, fields: Record<string, unknown> = body(req)): Viewer {
   const v = requireViewer(req);
-  if (body(req).csrf !== v.csrf) throw new HttpProblem(403, 'csrf', 'This form expired', 'Please reload the page and try again.');
+  if (fields.csrf !== v.csrf) throw new HttpProblem(403, 'csrf', 'This form expired', 'Please reload the page and try again.');
   return v;
 }
 

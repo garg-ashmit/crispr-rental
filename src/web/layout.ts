@@ -54,6 +54,7 @@ const signOut = (v: Viewer) => `<form method="post" action="/logout"><input type
 export function page(o: { title: string; viewer?: Viewer; body: string; active?: Section | 'docs' | 'admin'; refresh?: number }): string {
   const v = o.viewer;
   const admin = !!v?.roles.includes('admin');
+  const staff = admin || !!v?.roles.includes('moderator');
   const on = (id: string) => (o.active === id ? ' class="on" aria-current="page"' : '');
   const list = SECTIONS.map((s) => `<a href="${s.href}">${s.name}</a>`).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
@@ -61,11 +62,11 @@ ${o.refresh ? `<meta http-equiv="refresh" content="${o.refresh}">` : ''}<title>$
 <body><div class="shell">
 <header class="tb"><div class="tb-in"><a class="mbtn" href="#menu" aria-label="Open the menu"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></a>
 <a class="brand" href="/"><img src="/assets/logo-on-light.png" alt="">Rentals</a>
-<nav aria-label="Main"><a class="out" href="${one()}">Crispr One</a><a href="/docs"${on('docs')}>Docs</a><a href="${one('/help')}">Help</a>${admin ? `<a href="/admin"${on('admin')}>Admin</a>` : ''}</nav>
+<nav aria-label="Main"><a class="out" href="${one()}">Crispr One</a><a href="/docs"${on('docs')}>Docs</a><a href="${one('/help')}">Help</a>${staff ? '<a href="/moderate">Review</a>' : ''}${admin ? `<a href="/admin"${on('admin')}>Admin</a>` : ''}</nav>
 <div class="tb-r">${v ? `${v.balance === undefined ? '' : `<a class="coin" href="${one('/tokens')}">${esc(v.balance)} ${v.balance === 1 ? 'token' : 'tokens'}</a>`}<button class="me" type="button" popovertarget="me" aria-label="Your account"><span>${initials(v)}</span></button>
 <div class="umenu" id="me" popover><p><b>${esc(v.name || 'Signed in')}</b>${esc(v.email ?? '')}</p><a href="${one('/account')}">Account settings</a>${signOut(v)}</div>` : '<a class="btn pri sm" href="/login">Sign in</a>'}</div></div></header>
 <nav class="secs" aria-label="Sections"><div>${SECTIONS.map((s) => `<a href="${s.href}"${on(s.id)}>${s.name}</a>`).join('')}</div></nav>
-<div class="drawer" id="menu"><a class="ov" href="#" aria-label="Close the menu"></a><div class="sheet"><a class="close" href="#" aria-label="Close the menu">✕</a><h3>Rentals</h3>${list}<h3>More</h3><a href="${one()}">Crispr One</a><a href="/docs">Documentation</a><a href="${one('/help')}">Help</a>${admin ? '<a href="/admin">Admin</a>' : ''}${v ? signOut(v) : '<a href="/login">Sign in</a>'}</div></div>
+<div class="drawer" id="menu"><a class="ov" href="#" aria-label="Close the menu"></a><div class="sheet"><a class="close" href="#" aria-label="Close the menu">✕</a><h3>Rentals</h3>${list}<h3>More</h3><a href="${one()}">Crispr One</a><a href="/docs">Documentation</a><a href="${one('/help')}">Help</a>${staff ? '<a href="/moderate">Review</a>' : ''}${admin ? '<a href="/admin">Admin</a>' : ''}${v ? signOut(v) : '<a href="/login">Sign in</a>'}</div></div>
 <main class="main"><div class="page pg">${o.body}</div></main>
 <nav class="bb" aria-label="Sections">${SECTIONS.map((s) => `<a href="${s.href}"${on(s.id)}><svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${s.icon}</svg>${s.short}</a>`).join('')}</nav>
 <footer class="ft"><div class="ft-in"><div class="col" style="max-width:380px"><div class="brand" style="color:#ECF2F1"><img src="/assets/logo-on-dark.png" alt="">Rentals</div><p style="margin:0;font-size:14px;line-height:22px;color:#B7C7C5">Hosting, Linux systems and game servers for students of IIIT Nagpur.</p>${site.createdBy ? `<span style="font-size:13px;color:#B7C7C5">Created by ${esc(site.createdBy)}</span>` : ''}</div>

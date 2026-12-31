@@ -49,6 +49,8 @@ export interface OidcOptions {
   fetch?: typeof fetch;
   /** tests: fixed keys instead of the discovered JWKS */
   keys?: JWTVerifyGetKey;
+  /** Told at every sign-in what Crispr One says about the person. */
+  onPerson?: (sub: string, stageName: string | null, realName: string | null) => Promise<void>;
 }
 
 const MFA = 'urn:crisper:mfa';
@@ -154,6 +156,8 @@ export class Oidc {
       [hashId(sessionId), String(claims.sub), typeof claims.email === 'string' ? claims.email : null, typeof claims.name === 'string' ? claims.name : null,
         strings(roles), claims.acr === MFA, b64u(randomBytes(24)), tok.id_token, this.o.sessionHours ?? 8, tok.access_token ?? null, Number(tok.expires_in ?? 0) - 10]);
     await this.pool.query('DELETE FROM sessions WHERE expires_at < now()');
+    const word = (v: unknown) => (typeof v === 'string' && v.trim() ? v.trim() : null);
+    await this.o.onPerson?.(String(claims.sub), word(claims.name), word(claims.real_name)).catch(() => undefined);
     return { sessionId, returnTo: flow.return_to };
   }
 

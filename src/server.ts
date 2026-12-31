@@ -16,6 +16,8 @@ import { createAmqpPublisher } from './outbox/amqp-publisher.js';
 import { startRelay } from './outbox/relay.js';
 import { Rentals } from './rentals/service.js';
 import { UUID } from './rentals/types.js';
+import { Clamd } from './storage/scan.js';
+import { S3Store } from './storage/store.js';
 
 const config = loadConfig();
 const need = (v: string | undefined, name: string): string => {
@@ -35,6 +37,7 @@ for (const p of [pool, lockPool]) p.on('error', (err) => proxyLog.warn({ err: er
 const oidc = new Oidc(pool, {
   issuer: config.oidc.issuer, identityUrl: config.identityUrl, audience: config.oidc.audience, clientId: config.oidc.clientId, clientSecret: config.oidc.clientSecret, scopes: config.oidc.scopes,
   redirectUri: `${config.publicUrl}/auth/callback`,
+  onPerson: (sub, stage, real) => rentals.listings.person(sub, stage, real),
 });
 const tokenEndpoint = async () => (await oidc.discovery()).token_endpoint;
 
@@ -58,6 +61,7 @@ const backends = Object.fromEntries(BACKENDS.map((b) => [b, config.backends[b].m
 
 const rentals = new Rentals({
   pool, lockPool, ledger, backends, registry, log: proxyLog, s3: config.s3,
+  files: config.uploads ? new S3Store(config.uploads, config.uploads.bucket) : undefined, scanner: config.clamav ? new Clamd(config.clamav.host, config.clamav.port) : undefined,
   settings: {
     tokenExemptRoles: config.tokenExemptRoles, limits: config.limits, expiringFraction: config.expiringFraction, graceFraction: config.graceFraction,
     provisionTimeoutSeconds: config.provisionTimeoutSeconds, rentalsPaused: config.rentalsPaused, stoppedKeepDays: config.stoppedKeepDays,
@@ -69,7 +73,7 @@ const rentals = new Rentals({
 const app = await buildApp({
   pool, rentals, oidc, registry, logLevel: config.logLevel, publicUrl: config.publicUrl, cookieSecure: config.cookieSecure, issuer: config.oidc.issuer,
   ledgerMode: ledger.mode, backendModes: Object.fromEntries(BACKENDS.map((b) => [b, config.backends[b].mode])),
-  adminRequireMfa: config.adminRequireMfa, displayTz: config.displayTz, links: config.links, templateUrl: config.templateUrl,
+  adminRequireMfa: config.adminRequireMfa, displayTz: config.displayTz, links: config.links, templateUrl: config.templateUrl, gamesUrl: config.gamesUrl,
   createdBy: config.createdBy, repoUrl: config.repoUrl, pushSecret: config.push?.secret,
   ready: { oidc: () => oidc.discovery() },
 });
@@ -87,6 +91,7 @@ const loops = [
     await rentals.push.pass();
     await rentals.advanceQueue();
   }, config.lifecycleIntervalMs, failed('lifecycle pass')),
+  startLoop(() => rentals.listings.work(), 5000, failed('listing files')),
   startLoop(() => rentals.metering.pass(), config.meteringIntervalMs, failed('metering pass')),
 ];
 
@@ -101,6 +106,10 @@ const consumer = amqpUrl
       'user.deleted': async (data) => {
         if (typeof data.user_id !== 'string' || !data.user_id) throw new Poison('user_id is missing');
         await rentals.forgetUser(data.user_id);
+      },
+      'user.renamed': async (data) => {
+        if (typeof data.user_id !== 'string' || typeof data.new_name !== 'string' || !data.new_name) throw new Poison('user_id or new_name is missing');
+        await rentals.listings.renamed(data.user_id, data.new_name);
       },
       'rental.state_changed': async (data) => {
         if (typeof data.rental_id !== 'string' || !UUID.test(data.rental_id)) throw new Poison('rental_id is missing');

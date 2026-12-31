@@ -67,9 +67,9 @@ suite('services', () => {
 
     it('leaves the admins\' item out for moderators, and shows admins a 0', async () => {
       const m = await ask(await token(['moderator'], { acr: MFA }));
-      expect([m.statusCode, m.json()]).toEqual([200, { app: 'rental-service', items: [] }]);
+      expect([m.statusCode, m.json()]).toEqual([200, { app: 'rental-service', items: [{ kind: 'listings', label: 'Listings waiting', waiting: 0, oldest_at: null, path: '/moderate' }] }]);
       const a = await ask(await token(['admin'], { acr: MFA }));
-      expect(a.json()).toEqual({ app: 'rental-service', items: [{ kind: 'problems', label: 'Rentals with a problem', waiting: 0, oldest_at: null, path: '/admin?problems=1' }] });
+      expect(a.json()).toEqual({ app: 'rental-service', items: [{ kind: 'problems', label: 'Rentals with a problem', waiting: 0, oldest_at: null, path: '/admin?problems=1' }, { kind: 'listings', label: 'Listings waiting', waiting: 0, oldest_at: null, path: '/moderate' }] });
       expect(a.headers['cache-control']).toBe('no-store');
       expect(a.headers['access-control-allow-origin']).toBeUndefined();
     });
@@ -81,7 +81,7 @@ suite('services', () => {
       const down = await w.up(STUDENT, 'linux-small', { ...LINUX, periods: '24' });
       vi.spyOn(w.backends['linux-instances'], 'get').mockImplementation(async (id) => ({ rental_id: id, state: 'failed', endpoints: [], message: 'crashed' }));
       await w.pass(300);
-      expect(await items()).toMatchObject([{ waiting: 1, oldest_at: since }]); // a short hiccup is not a problem yet
+      expect(await items()).toMatchObject([{ waiting: 1, oldest_at: since }, { kind: 'listings' }]); // a short hiccup is not a problem yet
       await w.pass(900);
       expect((await items())[0].waiting).toBe(2);
       const raw = (await ask(await token(['admin'], { acr: MFA }))).body;

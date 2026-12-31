@@ -1,6 +1,7 @@
 import { readFile } from 'node:fs/promises';
 import { randomUUID } from 'node:crypto';
 import { join } from 'node:path';
+import multipart from '@fastify/multipart';
 import Fastify, { LogController, type FastifyInstance, type FastifyReply, type FastifyRequest } from 'fastify';
 import { Counter, Gauge, Histogram, Registry, collectDefaultMetrics } from 'prom-client';
 import type { Oidc } from './auth/oidc.js';
@@ -11,6 +12,7 @@ import { ALL_STATES, type Rentals } from './rentals/service.js';
 import { registerAdmin } from './web/admin.js';
 import { errorPage } from './web/common.js';
 import { ASSETS_DIR, setSite } from './web/layout.js';
+import { registerListings } from './web/listings.js';
 import { registerDocs } from './web/docs.js';
 import { registerOrder } from './web/order.js';
 import { registerRentals } from './web/rentals.js';
@@ -19,7 +21,9 @@ import type { BackendMode } from './config.js';
 
 /** Over HTTPS the __Host- prefix is used: then no other site below the same domain (such as a student's page) can set this cookie. */
 export const sessionCookie = (secure: boolean) => (secure ? '__Host-rs_session' : 'rs_session');
-const ASSETS: Record<string, string> = { 'logo-on-light.png': 'image/png', 'logo-on-dark.png': 'image/png', 'montserrat.woff2': 'font/woff2', 'app.css': 'text/css; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8' };
+const ASSETS: Record<string, string> = { 'logo-on-light.png': 'image/png', 'logo-on-dark.png': 'image/png', 'montserrat.woff2': 'font/woff2', 'app.css': 'text/css; charset=utf-8', 'app.js': 'text/javascript; charset=utf-8',
+  'harbour-hunt.webp': 'image/webp', 'dots-and-boxes.webp': 'image/webp',
+};
 
 export interface AppDeps {
   pool: Db;
@@ -38,6 +42,7 @@ export interface AppDeps {
   /** Where the sign-out form may lead: the login server. */
   issuer: string;
   /** The name in the footer, and the public repository. */
+  gamesUrl?: string;
   createdBy?: string;
   repoUrl?: string;
   /** Campus Git signs its push messages with it. Unset: the address does not exist. */
@@ -56,7 +61,7 @@ function cookies(req: FastifyRequest): Record<string, string> {
   return out;
 }
 
-const wantsHtml = (req: FastifyRequest) => !req.url.startsWith('/v1/') && (req.headers.accept ?? '').includes('text/html') || req.method === 'POST' && (req.headers['content-type'] ?? '').startsWith('application/x-www-form-urlencoded');
+const wantsHtml = (req: FastifyRequest) => !req.url.startsWith('/v1/') && (req.headers.accept ?? '').includes('text/html') || req.method === 'POST' && /^(application\/x-www-form-urlencoded|multipart\/form-data)/.test(req.headers['content-type'] ?? '');
 
 export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
   const SESSION_COOKIE = sessionCookie(d.cookieSecure);
@@ -78,6 +83,7 @@ export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
     bodyLimit: 64 * 1024,
   });
 
+  await app.register(multipart, { throwFileSizeLimit: false });
   app.addContentTypeParser('application/x-www-form-urlencoded', { parseAs: 'string' }, (_req, body, done) => {
     // A field that comes more than once (ticked boxes) becomes a list.
     const out: Record<string, string | string[]> = Object.create(null) as Record<string, string | string[]>;
@@ -185,9 +191,10 @@ export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
   });
 
   const pages = {
-    rentals: d.rentals, ledgerMode: d.ledgerMode, backendModes: d.backendModes, adminRequireMfa: d.adminRequireMfa, displayTz: d.displayTz ?? 'UTC', templateUrl: d.templateUrl,
+    rentals: d.rentals, ledgerMode: d.ledgerMode, backendModes: d.backendModes, adminRequireMfa: d.adminRequireMfa, displayTz: d.displayTz ?? 'UTC', templateUrl: d.templateUrl, gamesUrl: d.gamesUrl,
   };
   registerOrder(app, pages);
+  registerListings(app, pages);
   registerDocs(app, pages);
   registerRentals(app, pages);
   registerAdmin(app, pages);

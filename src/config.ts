@@ -57,12 +57,16 @@ export interface Config {
   envName: string;
   /** Signs download links for finished exports. Unset: exports are off, nothing offers them and no last copy is made before a delete. */
   s3?: { endpoint: string; region: string; accessKey: string; secretKey: string; exportsBucket: string; forcePathStyle: boolean };
+  /** Game files of listings: a bucket of our own, with a key that may write there. Together with the scanner, or not at all. */
+  uploads?: { endpoint: string; region: string; accessKey: string; secretKey: string; bucket: string; forcePathStyle: boolean };
+  clamav?: { host: string; port: number };
   eventsQueue: string;
   links: [string, string][];
   displayTz: string;
   weekTz: string;
   appsDomain: string;
   templateUrl?: string;
+  gamesUrl?: string;
   createdBy?: string;
   repoUrl?: string;
   /** declare: make our queues ourselves. The shared broker's operator makes them; only a laptop's broker needs it. */
@@ -213,12 +217,17 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
         exportsBucket: env.S3_EXPORTS_BUCKET || 'exports', forcePathStyle: bool(env.S3_FORCE_PATH_STYLE, true),
       }
       : undefined,
+    uploads: env.S3_ENDPOINT && env.UPLOADS_S3_ACCESS_KEY
+      ? { endpoint: env.S3_ENDPOINT, region: env.S3_REGION || 'garage', accessKey: env.UPLOADS_S3_ACCESS_KEY, secretKey: req(env, 'UPLOADS_S3_SECRET_KEY'), bucket: env.UPLOADS_S3_BUCKET || 'rental-uploads', forcePathStyle: bool(env.S3_FORCE_PATH_STYLE, true) }
+      : undefined,
+    clamav: env.CLAMAV_HOST ? { host: env.CLAMAV_HOST, port: num(env.CLAMAV_PORT, 3310) } : undefined,
     eventsQueue: env.AMQP_QUEUE ?? 'rental-service.events',
     links: links(env.PORTAL_LINKS),
     appsDomain: appsDomain(env.APPS_DOMAIN || 'apps.example.test'),
     displayTz: env.DISPLAY_TZ || 'UTC',
     weekTz: env.WEEK_TZ || 'Asia/Kolkata',
     templateUrl: /^https:\/\//.test(env.STATIC_TEMPLATE_URL ?? '') ? env.STATIC_TEMPLATE_URL : undefined,
+    gamesUrl: /^https?:\/\//.test(env.GAMES_URL ?? '') ? env.GAMES_URL!.replace(/\/$/, '') : undefined,
     createdBy: env.CREATED_BY || undefined,
     repoUrl: /^https:\/\//.test(env.REPO_URL ?? '') ? env.REPO_URL : undefined,
     amqp: { url: env.AMQP_URL || undefined, exchange: env.AMQP_EXCHANGE ?? 'crisper.events', dlx: env.AMQP_DLX ?? 'crisper.dlx', declare: bool(env.AMQP_DECLARE, false) },

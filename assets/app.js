@@ -95,6 +95,37 @@ if (meters.length) {
   document.addEventListener('visibilitychange', measure);
 }
 
+// How the listing will look, from what is in the form now. Nothing is sent.
+const preview = $('[data-preview]');
+if (preview) {
+  const part = (n) => $(`#lpv [data-p="${n}"]`);
+  let shown;
+  preview.addEventListener('click', () => {
+    const v = (n) => $(`[name="l_${n}"]`)?.value.trim() ?? '';
+    part('title').textContent = v('title') || 'Title';
+    part('maker').textContent = $('[data-maker]')?.textContent ?? '';
+    part('desc').textContent = v('desc') || 'Description';
+    const file = $('[name="l_poster"]').files[0];
+    if (shown) URL.revokeObjectURL(shown);
+    shown = file ? URL.createObjectURL(file) : '';
+    part('poster').hidden = !file;
+    if (file) part('poster').src = shown;
+    part('how').textContent = v('how');
+    part('howbox').hidden = !v('how');
+    part('rows').replaceChildren(...[['Category', v('cat')], ['Players', v('players')], ['Systems', v('systems')], ['Source code', v('repo')], ['Files', [...($('[name="l_files"]')?.files ?? [])].map((x) => x.name).join(', ')]]
+      .filter(([, t]) => t).map(([k, t]) => {
+        const row = document.createElement('div');
+        const dt = document.createElement('dt');
+        const dd = document.createElement('dd');
+        dt.textContent = k;
+        dd.textContent = t;
+        row.append(dt, dd);
+        return row;
+      }));
+    $('#lpv').showPopover();
+  });
+}
+
 // One press is enough.
 document.addEventListener('submit', (e) => {
   if (e.target.dataset.sent) {

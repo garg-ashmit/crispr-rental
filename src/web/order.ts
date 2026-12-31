@@ -5,8 +5,11 @@ import { ABUSE_CATEGORIES } from '../rentals/admin.js';
 import type { Kind, Plan } from '../rentals/service.js';
 import type { BackendName } from '../config.js';
 import type { Load } from '../rentals/places.js';
-import { type PageDeps, type Viewer, body, checkCsrf, csrf, helpers, notice, planSize, planUse, plural, send, span, tokensPerWeek, user } from './common.js';
+import { type PageDeps, type Viewer, body, checkCsrf, csrf, helpers, notice, planSize, planUse, plural, requireViewer, send, span, tokensPerWeek, user } from './common.js';
+import { parseListing } from '../rentals/listings.js';
 import { esc } from './layout.js';
+import { listingViews } from './listings.js';
+import { type FormData, formOf, readForm } from './upload.js';
 
 type Form = Record<string, unknown>;
 type OrderKind = Extract<Kind, 'website' | 'game' | 'linux'>;
@@ -16,6 +19,7 @@ const PATH: Record<OrderKind, string> = { website: '/hosting', game: '/games', l
 /** The three pages where something is ordered. An order that is refused comes back with everything that was typed. */
 export function registerOrder(app: FastifyInstance, d: PageDeps): void {
   const { stubBanner, today, time, day } = helpers(d);
+  const listed = listingViews(d);
   const domain = d.rentals.k.s.appsDomain;
   const val = (f: Form, k: string) => esc(typeof f[k] === 'string' ? f[k] : '');
 
@@ -75,7 +79,7 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
     const chosen = pick(plans, g, f.plan);
     const button = await action(v, 'hosting', PATH[kind], game ? 'Deploy game server' : 'Deploy website', g, load);
     const image = f.src === 'image';
-    return `<form class="oform" method="post" action="${PATH[kind]}">${v ? csrf(v) : ''}<input type="hidden" name="request_id" value="${randomUUID()}">
+    return `<form class="oform" method="post" action="${PATH[kind]}" enctype="multipart/form-data">${v ? csrf(v) : ''}<input type="hidden" name="request_id" value="${randomUUID()}">
       ${loadNote(load)}${planList(plans, g, chosen)}
       <div class="order"><div style="min-width:0"><section class="blk"><h2 class="s">Source</h2><div class="form">
         <div class="seg" role="radiogroup" aria-label="Source"><label><input type="radio" name="src" id="src-git" value="git"${image ? '' : ' checked'}>Git repository</label><label><input type="radio" name="src" id="src-image" value="image"${image ? ' checked' : ''}>Docker image</label></div>
@@ -84,7 +88,7 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
         <div class="form if-image">${field(f, 'docker_image', 'Image address', 'maxlength="250" autocapitalize="none" placeholder="docker.io/name/app:1.0"', 'Public images up to 2 GB that run without administrator rights.')}${field(f, 'port', 'Application port', 'inputmode="numeric" maxlength="5" placeholder="8080"')}</div>
         ${area(f, 'env', 'Environment variables (optional)', 'rows="3" placeholder="API_URL=https://api.example.org"', 'One per line, NAME=value. Values are stored encrypted by the hosting platform and are never displayed again.')}</div></section>
       <section class="blk"><h2 class="s">Address</h2><div class="form">${field(f, 'app', game ? 'Server name' : 'Website name', `required minlength="3" maxlength="32" placeholder="my-project" autocapitalize="none" data-address="${esc(domain)}"`, '3 to 32 characters: lowercase letters, digits and hyphens.')}
-        <div class="addr" id="addr" aria-live="polite">Your address: <b>https://${SAMPLE}.${esc(domain)}</b></div></div></section></div>
+        <div class="addr" id="addr" aria-live="polite">Your address: <b>https://${SAMPLE}.${esc(domain)}</b></div></div></section>${load.state === 'full' ? '' : await listed.section(kind, f, v)}</div>
       ${summary(plans, (p) => [['Term', p.display_tokens_per_period ? '1 week, renewable' : '7 days, renewable'], ['Files kept', `${keep} days after the term`]], button,
     game ? ['How to publish a game', '/docs#games'] : ['Prepare your application for deployment', '/docs#dockerfile'])}</div></form>`;
   };
@@ -95,6 +99,7 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
     return send(reply.status(p?.status ?? 200), {
       title: 'Hosting', viewer: v, active: 'hosting', body: `<div class="head"><div><h1 class="t">Hosting</h1><p class="lead">Deploy a website or application from a Git repository or a Docker image. It receives its own address on the campus network.</p></div>${state(load, { normal: 'Capacity available', busy: 'High load', full: 'At capacity' })}</div>
       ${notice(req)}${stubBanner()}${refused(p)}${await pausedNote(v, 'hosting')}
+      <section class="blk"><h2 class="s">Websites on campus</h2>${await listed.cards('website', v)}</section>${await listed.mine('website', v)}
       <h2 class="t" style="margin:0;font-size:26px;line-height:34px;color:#4A4A4A">Deploy a website</h2>${await hostingForm(v, 'website', f, load)}`,
     });
   };
@@ -105,6 +110,7 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
     return send(reply.status(p?.status ?? 200), {
       title: 'Game Lobbies', viewer: v, active: 'games', body: `<div class="head"><div><h1 class="t">Game Lobbies</h1><p class="lead">Play games created by students, or publish your own.</p></div></div>
       ${notice(req)}${stubBanner()}${refused(p)}${await pausedNote(v, 'hosting')}
+      <section class="blk"><h2 class="s">Games on campus</h2>${await listed.cards('game', v)}</section>${await listed.mine('game', v)}
       <div class="head"><h2 class="t" style="margin:0;font-size:26px;line-height:34px;color:#4A4A4A">Publish a game</h2><a class="link ext" href="/docs#games">How it works</a></div>${await hostingForm(v, 'game', f, load)}`,
     });
   };
@@ -144,20 +150,43 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
   const PAGE = { website: hosting, game: games, linux } as const;
   for (const kind of Object.keys(PATH) as OrderKind[]) {
     app.get<{ Querystring: { git_url?: string; plan?: string } }>(PATH[kind], (req, reply) => PAGE[kind](req, reply, { git_url: String(req.query.git_url ?? '').slice(0, 500), plan: req.query.plan }));
-    app.post(PATH[kind], async (req, reply) => {
-      const v = checkCsrf(req);
-      const f = body(req);
+    app.post(PATH[kind], { bodyLimit: kind === 'linux' ? undefined : 220 * 1024 * 1024 }, async (req, reply) => {
+      const v = requireViewer(req);
+      let form: FormData | undefined;
+      let rental: { id: string; kind: string } | undefined;
+      let to = '';
       try {
-        if (f.join) {
-          await d.rentals.joinQueue(user(v), String(f.plan ?? ''), { ...f, kind });
-          return await reply.redirect('/rentals?notice=queued', 303);
+        // Everything is checked, and the service ordered, before the first game file is stored.
+        form = await readForm(req, d.rentals.listings, v.sub, async ({ fields: f, poster }) => {
+          checkCsrf(req, f);
+          if (f.join) {
+            await d.rentals.joinQueue(user(v), String(f.plan ?? ''), { ...f, kind });
+            to = '/rentals?notice=queued';
+            return;
+          }
+          if (kind !== 'linux' && f.list) {
+            parseListing(kind, f);
+            if (!poster) throw new HttpProblem(400, 'invalid_request', 'Please check the listing', 'A poster image is required.');
+            await d.rentals.listings.mayWrite(v.sub);
+          }
+          const o = await d.rentals.rent(user(v), String(f.plan ?? ''), { ...f, kind }, String(f.request_id ?? ''));
+          rental = o.rental;
+          to = `/rentals?open=${o.rental.id}&notice=${o.envLost ? 'env_lost' : 'rented'}#r-${o.rental.id}`;
+        });
+        if (rental && kind !== 'linux' && form.fields.list) {
+          await d.rentals.listings.save(v.sub, (await d.rentals.get(rental.id))!, parseListing(kind, form.fields), { poster: form.poster, files: form.files });
         }
-        const { rental, envLost } = await d.rentals.rent(user(v), String(f.plan ?? ''), { ...f, kind }, String(f.request_id ?? ''));
-        return await reply.redirect(`/rentals?open=${rental.id}&notice=${envLost ? 'env_lost' : 'rented'}#r-${rental.id}`, 303);
+        return await reply.redirect(to, 303);
       } catch (e) {
-        if (!(e instanceof HttpProblem)) throw e;
+        if (form?.files.length) await d.rentals.listings.discard(form.files);
+        if (rental) {
+          // The service is ordered; only its entry in the list is missing.
+          req.log.warn({ err: (e as Error).message, rental_id: rental.id }, 'listing not saved');
+          return reply.redirect(`${PATH[kind]}?notice=listing_failed`, 303);
+        }
+        if (!(e instanceof HttpProblem) || e.code === 'csrf') throw e;
         v.balance = await d.rentals.balance(v);
-        return PAGE[kind](req, reply, f, e);
+        return PAGE[kind](req, reply, (form ?? formOf(e))?.fields ?? body(req), e);
       }
     });
   }
