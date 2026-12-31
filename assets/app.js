@@ -95,6 +95,52 @@ if (meters.length) {
   document.addEventListener('visibilitychange', measure);
 }
 
+// While something is updated: ask for the step, and load the page again only when it has changed.
+const store = { get: (k) => { try { const v = sessionStorage.getItem(k); sessionStorage.removeItem(k); return v; } catch { return null; } }, set: (k, v) => { try { sessionStorage.setItem(k, v); } catch { /* only comfort */ } } };
+const said = store.get('said');
+if (said) toast(said);
+for (const row of $$('[data-update]')) {
+  const name = $('b', row).textContent;
+  setInterval(async () => {
+    if (document.hidden) return;
+    try {
+      const r = await fetch(`/v1/rentals/${row.dataset.update}/update`, { headers: { accept: 'application/json' } });
+      if (!r.ok) return;
+      const u = await r.json();
+      if ((u.phase ?? '') === row.dataset.was) return;
+      // Somebody is typing: the page waits until that is done.
+      if (document.activeElement?.matches('input, textarea') || $(':popover-open')) return;
+      if (!u.phase && !u.failed) store.set('said', `${name} is up to date`);
+      location.reload();
+    } catch { /* the next round asks again */ }
+  }, 5000);
+}
+document.addEventListener('click', (e) => {
+  const i = e.target.closest?.('.inf-b');
+  if (i) {
+    const on = i.getAttribute('aria-expanded') !== 'true';
+    i.setAttribute('aria-expanded', on);
+    document.getElementById(i.getAttribute('aria-controls')).classList.toggle('on', on);
+  }
+});
+
+// Manage opens and closes like a drawer.
+const still = matchMedia('(prefers-reduced-motion: reduce)').matches;
+if (store.get('fold') && !still) $('.fold')?.classList.add('opening');
+document.addEventListener('click', (e) => {
+  const a = e.target.closest?.('a[data-fold]');
+  if (!a || still || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  if (a.dataset.fold === 'open') return store.set('fold', '1');
+  const fold = $('.fold');
+  if (!fold) return;
+  e.preventDefault();
+  fold.classList.replace('opening', 'closing') || fold.classList.add('closing');
+  let gone = false;
+  const go = () => { if (!gone) { gone = true; location.href = a.href; } };
+  fold.addEventListener('animationend', go, { once: true });
+  setTimeout(go, 400);
+});
+
 // How the listing will look, from what is in the form now. Nothing is sent.
 const preview = $('[data-preview]');
 if (preview) {

@@ -1,6 +1,6 @@
 import { Counter, Gauge, type Registry } from 'prom-client';
 import type pg from 'pg';
-import { type Backend, BackendError, type BuildInfo, FEATURES, type Game, type Image, type LiveUsage } from '../backends/types.js';
+import { type Backend, BackendError, type BuildInfo, FEATURES, type Game, type Image, type LiveUsage, type UpdateInfo } from '../backends/types.js';
 import { BACKENDS, type BackendName } from '../config.js';
 import { type Db, type Q, tx } from '../db.js';
 import { type Ledger, LedgerError } from '../ledger/client.js';
@@ -12,8 +12,8 @@ import { emitLifecycle, emitNotice, setState } from './events.js';
 import { Exports } from './exports.js';
 import { Lifecycle } from './lifecycle.js';
 import { Metering } from './metering.js';
-import { PushDeploys } from './push.js';
 import { FALLBACK_IMAGES, buildSpec, nameProblem, parseEnvLines, parseImage, parseSource } from './spec.js';
+import { parseSshKey } from './sshkey.js';
 import { lastPart, pausable } from './lifecycle.js';
 import { Hours } from './hours.js';
 import { Listings } from './listings.js';
@@ -61,7 +61,6 @@ export class Rentals {
   readonly lifecycle: Lifecycle;
   readonly metering: Metering;
   readonly admin: Admin;
-  readonly push: PushDeploys;
   readonly hours: Hours;
   readonly places: Places;
   readonly listings: Listings;
@@ -84,7 +83,6 @@ export class Rentals {
     this.lifecycle = new Lifecycle(this.k, this.billing, this.exports, this.hours);
     this.metering = new Metering(this.k, this.hours);
     this.admin = new Admin(this.k, this.lifecycle);
-    this.push = new PushDeploys(this.k);
 
     const pool = o.pool;
     const gauge = (name: string, help: string, labels: string[], sql: string) => new Gauge({
@@ -378,7 +376,7 @@ export class Rentals {
     const free = plan.period === 'week' && plan.display_tokens_per_period === 0;
     if (kind === 'game' && free) throw new HttpProblem(400, 'invalid_request', 'Please check the form', 'The Free plan is for websites only. Choose a paid plan for a game server.');
     const { spec, label, claim } = buildSpec(plan.backend, input,
-      plan.backend === 'game-lobbies' ? { games: await this.games() } : plan.backend === 'linux-instances' ? { images: await this.images(), excluded: plan.excluded_images } : {}, this.k.s.appsDomain);
+      plan.backend === 'game-lobbies' ? { games: await this.games() } : plan.backend === 'linux-instances' ? { images: await this.images(), excluded: plan.excluded_images } : { autoUpdate: this.k.s.autoUpdate }, this.k.s.appsDomain);
     const env = FEATURES[plan.backend]!.env ? parseEnvLines(input.env) : {};
     const periods = this.count(input.periods, bookable({ ...plan, periods_planned: 0, periods_used: 0, run_first_period: 0 }), plan.period);
 
@@ -488,9 +486,9 @@ export class Rentals {
     const free = plan.display_tokens_per_period === 0;
     const kind: Kind = plan.backend === 'linux-instances' ? 'linux' : input.kind === 'game' ? 'game' : 'website';
     if (kind === 'game' && free) throw new HttpProblem(400, 'invalid_request', 'Please check the form', 'The Free plan is for websites only.');
-    const { spec, label, claim } = buildSpec(plan.backend, input, plan.backend === 'linux-instances' ? { images: await this.images(), excluded: plan.excluded_images } : {}, this.k.s.appsDomain);
+    const { spec, label, claim } = buildSpec(plan.backend, input, plan.backend === 'linux-instances' ? { images: await this.images(), excluded: plan.excluded_images } : { autoUpdate: this.k.s.autoUpdate }, this.k.s.appsDomain);
     // Only what the order needs, in the words of the form.
-    const keep = Object.fromEntries(['app', 'src', 'git_url', 'git_ref', 'root_dir', 'docker_image', 'port', 'image', 'ssh_public_key'].filter((k) => typeof input[k] === 'string' && input[k] !== '').map((k) => [k, input[k]]));
+    const keep = Object.fromEntries(['app', 'src', 'git_url', 'git_ref', 'root_dir', 'docker_image', 'port', 'auto', 'image', 'ssh_public_key'].filter((k) => typeof input[k] === 'string' && input[k] !== '').map((k) => [k, input[k]]));
     await tx(this.k.lockPool, async (c) => {
       await this.memberLock(c, u.sub);
       await this.mayStart(c, u.sub, { backend: plan.backend, resources: plan.resources, fresh: true, free });
@@ -682,14 +680,8 @@ export class Rentals {
   /** Publishes the newest commit. Pressing twice is safe. */
   async rebuild(u: User, id: string): Promise<void> {
     const r = await this.tool(u, id, 'source', true);
-    if ((await this.push.get(id))?.deployed_commit) {
-      // The platform was given one exact commit by a push. "The newest" means the branch again, and a changed source makes it build.
-      await tx(this.k.lockPool, async (c) => {
-        const now = (await lockRental(c, id))!;
-        await this.ask(() => this.k.backends[r.backend].put(id, { owner_sub: now.owner_sub, plan: now.resources, spec: now.spec }));
-        await this.push.forget(c, id);
-      });
-    } else await this.ask(() => this.k.backends[r.backend].rebuild(id));
+    await this.ask(() => this.k.backends[r.backend].rebuild(id));
+    this.looks.delete(id);
     await audit(this.k, this.k.pool, u.sub, 'rebuild', id);
   }
 
@@ -715,22 +707,63 @@ export class Rentals {
     await this.tool(u, id, 'source', true);
     await tx(this.k.lockPool, async (c) => {
       const r = (await lockRental(c, id))!;
-      const { git_ref: _ref, root_dir: _dir, git_url: _url, image: _image, port: _port, ...rest } = r.spec;
-      const spec = { ...rest, ...source };
+      const { git_ref: _ref, root_dir: _dir, git_url: _url, image: _image, port: _port, auto_update: auto, ...rest } = r.spec;
+      // Following a repository goes on with another one; an image has none.
+      const spec = { ...rest, ...source, ...(source.git_url && typeof auto === 'boolean' ? { auto_update: auto } : {}) };
       await this.ask(() => this.k.backends[r.backend].put(id, { owner_sub: r.owner_sub, plan: r.resources, spec }));
-      await this.push.forget(c, id);
-      if (!this.push.offered({ backend: r.backend, spec })) await this.push.set(c, id, false);
       await updateRental(this.k, c, id, { spec, backend_checked_at: null });
       await audit(this.k, c, u.sub, 'source', id, source);
     });
   }
 
-  /** Follow the branch: every push to it is built. */
-  async autoDeploy(u: User, id: string, on: boolean): Promise<void> {
-    const r = await this.tool(u, id, 'source', false);
-    if (on && !this.push.offered(r)) throw new HttpProblem(409, 'not_offered', 'Not offered for this repository', 'Only repositories in Campus Git can be built on every push.');
-    await this.push.set(this.k.pool, id, on);
-    await audit(this.k, this.k.pool, u.sub, on ? 'push_on' : 'push_off', id);
+  /** Hosting looks for new commits, or waits for "Update now". */
+  async autoUpdate(u: User, id: string, on: boolean): Promise<void> {
+    await this.tool(u, id, 'source', true);
+    await tx(this.k.lockPool, async (c) => {
+      const r = (await lockRental(c, id))!;
+      // Just ordered: our own look comes in a moment, the page has asked already.
+      const info = r.update_info ?? await this.updateNow(r);
+      if (!r.spec.git_url || !info) throw new HttpProblem(409, 'not_offered', 'Not offered for this service', 'Only services from a repository can be updated automatically.');
+      await this.ask(() => this.k.backends[r.backend].setAutoUpdate(id, on));
+      await updateRental(this.k, c, id, { spec: { ...r.spec, auto_update: on }, update_info: { ...info, auto: on } });
+      await audit(this.k, c, u.sub, on ? 'auto_update_on' : 'auto_update_off', id);
+    });
+    this.looks.delete(id);
+  }
+
+  private looks = new Map<string, { at: number; answer: Promise<UpdateInfo | null> }>();
+  /** How an update goes on, for a page that is open right now. Asked at most every 4 seconds; without an answer the last one we have counts. */
+  async updateNow(r: Rental): Promise<UpdateInfo | null> {
+    if (r.backend !== 'hosting' || !['provisioning', 'active', 'expiring'].includes(r.state)) return r.update_info;
+    const now = Date.now();
+    const had = this.looks.get(r.id);
+    if (had && now - had.at < 4000) return had.answer;
+    if (this.looks.size > 2000) this.looks.clear();
+    const quick = new Promise<null>((ok) => { setTimeout(() => ok(null), 3000).unref(); });
+    const answer = Promise.race([this.k.backends[r.backend].get(r.id).then((b) => b.update ?? null), quick]).then((x) => x ?? r.update_info, () => r.update_info);
+    this.looks.set(r.id, { at: now, answer });
+    return answer;
+  }
+
+  /** Another key for the machine. Keys the member added by hand stay. */
+  async changeSshKey(u: User, id: string, raw: unknown): Promise<void> {
+    const now = await this.owned(u, id);
+    if (now.kind !== 'linux') throw new HttpProblem(404, 'not_offered', 'Not offered for this kind of rental');
+    const key = parseSshKey(typeof raw === 'string' ? raw.trim() : '');
+    if ('error' in key) throw new HttpProblem(400, 'invalid_request', 'Please check the key', key.error);
+    await tx(this.k.lockPool, async (c) => {
+      const r = (await lockRental(c, id))!;
+      if ((r.state !== 'active' && r.state !== 'expiring') || r.stop_requested_at || r.delete_requested) throw new HttpProblem(409, 'not_running', 'This instance is not running');
+      if (r.paused_at) throw new HttpProblem(409, 'paused', 'Resume the instance first', 'The key can be changed only while it runs.');
+      try {
+        await this.k.backends[r.backend].setSshKey(id, key.key);
+      } catch (e) {
+        if (e instanceof BackendError && (e.status === 404 || e.status === 405) && e.code !== 'unknown_rental') throw new HttpProblem(503, 'not_offered_yet', 'The key cannot be changed at the moment', 'The Linux platform does not support it yet.');
+        throw backendProblem(e);
+      }
+      await updateRental(this.k, c, id, { spec: { ...r.spec, ssh_public_key: key.key } });
+      await audit(this.k, c, u.sub, 'ssh_key', id, { type: key.key.split(' ')[0] });
+    });
   }
 
   /** rental.state_changed of a platform: only a hint to look now. The state itself is always asked for, never taken from the message. */

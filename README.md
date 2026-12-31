@@ -30,7 +30,7 @@ The demo has a stand-in login, simulated tokens and simulated platforms. Choose 
 - **A lost machine is never replaced by an empty one.** If a platform no longer has it, the member and the admins are told.
 - **Limits per member** for rentals, CPU, memory and storage. Limits, plans, prices and places are data that admins change while it runs.
 - **Admins** can stop one rental, one member, one platform or everything, also while a platform is down, and name people who may test a paused platform. That needs a second factor, and every step is in a log.
-- **Push to deploy:** a signed message from a Forgejo server builds exactly the pushed commit.
+- **Updates from the repository.** A website can follow its branch: new commits go online by themselves, and the running version stays until the new one has started.
 - **Strict outside development.** The app refuses to start at a real address with a stand-in login, simulated tokens, plain HTTP, or a domain for student sites that is also its own.
 
 ### How a platform is connected

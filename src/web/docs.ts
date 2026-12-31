@@ -21,7 +21,7 @@ export function registerDocs(app: FastifyInstance, d: PageDeps): void {
     const copies = rentals.exports.on;
     const on: Record<string, boolean> = {
       copies, nocopies: !copies, restore: copies && rentals.k.s.restoreBackends.length > 0, sitesleep: !!d.siteSleepMinutes, linuxsleep: !!d.linuxSleepMinutes, gamefiles: rentals.listings.files,
-      minecraft: !!d.minecraft, export: !!d.dataExport, repo: !!site.repoUrl, author: !!site.createdBy, noauthor: !site.createdBy,
+      autoupdate: rentals.k.s.autoUpdate, noautoupdate: !rentals.k.s.autoUpdate, minecraft: !!d.minecraft, export: !!d.dataExport, repo: !!site.repoUrl, author: !!site.createdBy, noauthor: !site.createdBy,
     };
     const time = (minutes: number | undefined) => (!minutes ? '' : minutes % 60 ? plural(minutes, 'minute') : plural(minutes / 60, 'hour'));
     const values: Record<string, string> = {

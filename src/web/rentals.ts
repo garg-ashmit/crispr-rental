@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
-import { FEATURES } from '../backends/types.js';
+import { FEATURES, UPDATE_PHASES, type UpdateInfo } from '../backends/types.js';
 import { HttpProblem } from '../problem.js';
 import { EXPORT_DAYS, type RentalExport } from '../rentals/exports.js';
 import { pausable } from '../rentals/lifecycle.js';
@@ -27,14 +27,21 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
   const kindPlan = (r: Rental) => `${KIND_LABEL[r.kind]}, ${esc(r.plan_name)}`;
   const DIALOG_X = (id: string) => `<button class="x" type="button" popovertarget="${id}" popovertargetaction="hide" aria-label="Close">✕</button>`;
 
+  const STEPS: Record<NonNullable<UpdateInfo['phase']>, string> = { downloading: 'Downloading code', building: 'Building', starting: 'Starting' };
+  const step = (u: UpdateInfo): string => `${STEPS[u.phase!]}, step ${UPDATE_PHASES.indexOf(u.phase!) + 1} of 3`;
+  /** Whether the row shows an update: of a service that runs, or of one that is built for the first time. */
+  const updating = (r: Rental, u: UpdateInfo | null): u is UpdateInfo & { phase: NonNullable<UpdateInfo['phase']> } => !!u?.phase && !r.stop_requested_at && !r.delete_requested && (running(r) || r.state === 'provisioning');
+
   /** Two short lines: how it is doing. */
-  const doing = (r: Rental): string => {
+  const doing = (r: Rental, u: UpdateInfo | null): string => {
     const line = (tone: string, text: string, more = '') => `<span class="dotc ${tone}">${text}</span><span>${more}</span>`;
     if (r.stop_requested_at || r.delete_requested) return line('off', 'Stopping', esc(r.message ?? ''));
+    if (updating(r, u)) return line('spin b', running(r) ? 'Updating' : 'Being deployed', step(u));
     if (r.state === 'requested' || r.state === 'provisioning') return line('y', r.backend === 'hosting' ? 'Being deployed' : 'Starting', esc(r.message ?? ''));
     if (r.paused_at) return line('off', 'Paused', r.pause_reason === 'hours' ? 'New hours on Monday' : 'Files are preserved');
     if (r.backend_state === 'failed') return line('r', 'Failed', esc(r.message ?? ''));
     if (r.backend_state === 'pending') return line('y', 'Starting', esc(r.message ?? ''));
+    if (u?.failed) return line('r', 'Update failed', 'Previous version online');
     return line('g', 'Active', r.started_at ? `Since ${shortDay(r.started_at)}` : '');
   };
 
@@ -98,7 +105,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
 
   const linuxLog = async (r: Rental): Promise<string> => {
     const words: Record<string, string> = {
-      rent: 'order accepted', started: `system started, ${r.label}`, resume: 'started again', restart: 'restarted', stop: 'stopped, files preserved', expire: 'term ended', admin_stop: 'stopped by an administrator', renewed: 'term renewed', pause: 'paused, files preserved', unpause: 'resumed', extend: 'renewed', export: 'archive requested',
+      rent: 'order accepted', started: `system started, ${r.label}`, resume: 'started again', restart: 'restarted', ssh_key: 'SSH key changed', stop: 'stopped, files preserved', expire: 'term ended', admin_stop: 'stopped by an administrator', renewed: 'term renewed', pause: 'paused, files preserved', unpause: 'resumed', extend: 'renewed', export: 'archive requested',
     };
     const list = (await rentals.admin.auditLog(100, r.id)).filter((a) => words[a.action]).reverse();
     const idle = (a: (typeof list)[number]) => (a.action === 'pause' && a.detail.reason === 'idle' ? 'no activity, paused, files preserved' : a.action === 'pause' && a.detail.reason === 'hours' ? 'weekly hours used, paused, files preserved' : words[a.action]);
@@ -113,25 +120,50 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     return `${build ? `<em>Build</em>\n${esc(build.slice(-60_000).trim())}\n\n` : ''}<em>Application</em>\n${esc(log.trim() || 'No output yet.')}`;
   };
 
+  const ago = (t: string): string => {
+    const m = Math.max(0, Math.round((now().getTime() - Date.parse(t)) / 60_000));
+    return m < 1 ? 'just now' : m < 60 ? `${plural(m, 'minute')} ago` : m < 1440 ? `${plural(Math.round(m / 60), 'hour')} ago` : `on ${shortDay(new Date(t))}`;
+  };
+  /** The row about the repository: what runs, when it was last checked, and the switch. An older hosting says nothing about it; then only the button is there. */
+  const updateRow = (r: Rental, v: Viewer, u: UpdateInfo | null): string => {
+    const busyNow = updating(r, u);
+    const button = post(r, v, 'rebuild', `<button class="btn sm" type="submit"${busyNow ? ' disabled' : ''}>${busyNow ? 'Updating' : 'Update now'}</button>`);
+    if (r.spec.image) return `<div class="updr"><div class="ut"><b>Docker image</b><span>Update now downloads the image again</span></div>${button}</div>`;
+    const why = (t: string) => esc(t.replace(/[.\s]+$/, '') || 'no reason was given');
+    const branch = r.spec.git_ref ? `Branch ${esc(r.spec.git_ref)}` : 'Default branch';
+    if (!u) return `<div class="updr"><div class="ut"><b>Updates</b><span>${branch}. Update now deploys the newest commit</span></div>${button}</div>`;
+    const ran = u.running_commit ? `, running ${esc(u.running_commit.slice(0, 7))}${u.updated_at ? `, ${today(new Date(u.updated_at)) ? `today ${time(new Date(u.updated_at))}` : shortDay(new Date(u.updated_at))}` : ''}` : '';
+    return `<div class="updr"><div class="ut"><b>Update after every merge<button type="button" class="inf-b nojs-hide" aria-label="About automatic updates" aria-expanded="false" aria-controls="about-${esc(r.id)}">i</button></b><span>${branch}${ran}${u.auto && u.checked_at ? `, checked ${ago(u.checked_at)}` : ''}</span></div>${button}
+      ${post(r, v, 'auto-update', `<input type="hidden" name="on" value="${u.auto ? '0' : '1'}"><button type="submit" class="sw${u.auto ? ' on' : ''}" role="switch" aria-checked="${u.auto}" aria-label="Update after every merge"><i></i></button>`)}
+      <p class="about" id="about-${esc(r.id)}">New commits are found within about 5 minutes and deployed automatically. The current version stays online until the new one has started.</p>
+      ${u.failed && !busyNow ? `<p class="bad">${u.failed.commit ? `Update to commit ${esc(u.failed.commit.slice(0, 7))} failed: ${why(u.failed.reason)}. See Logs.${u.auto ? ' The next commit is tried automatically.' : ''}` : `No updates at the moment: ${why(u.failed.reason)}.`}</p>` : ''}</div>`;
+  };
+  const keyDialog = (r: Rental, v: Viewer): string => {
+    const id = `key-${r.id}`;
+    if (r.paused_at) return '<button class="btn sm" type="button" disabled title="Resume the instance first">Change SSH key</button>';
+    return `<button class="btn sm" type="button" popovertarget="${id}">Change SSH key</button><dialog id="${id}" popover aria-labelledby="${id}-t"><div class="dlg">${DIALOG_X(id)}<div class="bd"><h2 id="${id}-t">Change SSH key</h2><p>The new key replaces the one from your order. Keys that you added yourself on the system stay.</p>
+      ${post(r, v, 'ssh-key', `<label class="field">New SSH public key<textarea name="ssh_public_key" rows="3" required placeholder="ssh-ed25519 AAAA..." autocomplete="off" spellcheck="false"></textarea><small>Paste the content of the file ending in .pub. <a class="link" href="/docs#ssh">Create an SSH key</a></small></label><div class="acts"><button class="btn pri" type="submit">Change key</button><button class="btn" type="button" popovertarget="${id}" popovertargetaction="hide">Cancel</button></div>`, 'stack')}</div></div></dialog>`;
+  };
+
   /** What is behind "Manage". Loaded only for the one rental that is opened. */
-  const manage = async (r: Rental, v: Viewer): Promise<string> => {
+  const manage = async (r: Rental, v: Viewer, u: UpdateInfo | null): Promise<string> => {
     const f = FEATURES[r.backend]!;
     const up = running(r) || r.state === 'provisioning';
     const quiet = !r.stop_requested_at && !r.delete_requested;
-    const [push, copies, next, log] = await Promise.all([rentals.push.get(r.id), rentals.exports.list(r.id), rentals.exports.nextAt(r.id, r.owner_sub), r.backend === 'hosting' ? siteLog(r, v) : linuxLog(r)]);
+    const [copies, next, log] = await Promise.all([rentals.exports.list(r.id), rentals.exports.nextAt(r.id, r.owner_sub), r.backend === 'hosting' ? siteLog(r, v) : linuxLog(r)]);
     const ssh = r.paused_at ? undefined : endpointsOf(r).find((e) => e.kind === 'ssh');
     const more = bookable(r);
     const buttons = !quiet ? '' : [
       rentals.renewable(r) ? post(r, v, 'renew', `<input type="hidden" name="request_id" value="${randomUUID()}"><button class="btn sm pri" type="submit">Renew for one week</button>`) : '',
       r.period !== 'week' && running(r) && more > 0 ? post(r, v, 'extend', `<input type="hidden" name="request_id" value="${randomUUID()}"><input type="hidden" name="periods" value="1"><button class="btn sm" type="submit">Extend by one ${esc(r.period)}</button>`) : '',
       ssh?.kind === 'ssh' ? `<button class="btn sm nojs-hide" type="button" data-copy="${esc(ssh.command)}" data-said="SSH command copied">Copy SSH command</button>` : '',
-      f.source && up && r.spec.git_url ? post(r, v, 'rebuild', '<button class="btn sm" type="submit">Redeploy</button>') : '',
+      r.kind === 'linux' && running(r) ? keyDialog(r, v) : '',
       f.restart && up && !r.paused_at ? post(r, v, 'restart', '<button class="btn sm" type="submit">Restart</button>') : '',
       rentals.exports.on && r.started_at && r.kind !== 'room' ? downloadDialog(r, v, copies, next) : '',
       deleteDialog(r, v),
     ].join('');
     const url = siteUrl(r);
-    return `<div class="more">
+    return `<div class="fold"><div class="more">
       ${r.message && r.backend_state === 'failed' ? `<div class="err">${esc(r.message)}</div>` : ''}
       <div class="acts">${buttons}</div>
       ${ssh?.kind === 'ssh' ? `<div class="stack"><code class="cmd" tabindex="0">${esc(ssh.command)}</code><p class="fine">Run this command in a terminal on your computer. If your key is in another file, change its name in the command.</p></div>` : ''}
@@ -141,8 +173,8 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
         <label class="field">Add or change<textarea name="env" rows="3" placeholder="NAME=value" autocomplete="off" spellcheck="false"></textarea><small>One per line. The application restarts with the new values.</small></label><div class="acts"><button class="btn sm" type="submit">Save and restart</button></div>`, 'stack')}</div></details>` : ''}
       ${f.source && up && r.spec.git_url ? `<details class="dd"><summary>Source</summary><div>${post(r, v, 'source', `<label class="field">Repository address<input name="git_url" type="url" required maxlength="500" value="${esc(r.spec.git_url)}"></label><div class="pair"><label class="field">Application folder<input name="root_dir" maxlength="200" value="${esc(r.spec.root_dir)}"></label><label class="field">Branch, tag or commit<input name="git_ref" maxlength="200" value="${esc(r.spec.git_ref)}"></label></div><div class="acts"><button class="btn sm" type="submit">Build and deploy</button></div>`, 'stack')}</div></details>` : ''}
       ${f.source && up && r.spec.image ? `<details class="dd"><summary>Source</summary><div>${post(r, v, 'source', `<input type="hidden" name="src" value="image"><div class="pair"><label class="field">Image address<input name="docker_image" required maxlength="250" value="${esc(r.spec.image)}"></label><label class="field">Application port<input name="port" inputmode="numeric" maxlength="5" value="${esc(r.spec.port)}"></label></div><div class="acts"><button class="btn sm" type="submit">Deploy this image</button></div>`, 'stack')}</div></details>` : ''}
-      ${f.source && rentals.push.offered(r) ? `<details class="dd"${push?.enabled ? ' open' : ''}><summary>Deploy on every push: ${push?.enabled ? 'on' : 'off'}</summary><div class="stack"><p class="fine">Every push to ${r.spec.git_ref ? `<code>${esc(r.spec.git_ref)}</code>` : 'the main branch'} is built and published.${push?.enabled && push.message ? ` Last push: ${esc(push.message)} ${when(push.updated_at)}` : ''}</p>${post(r, v, push?.enabled ? 'push-off' : 'push-on', `<button class="btn sm" type="submit">${push?.enabled ? 'Switch off' : 'Switch on'}</button>`)}</div></details>` : ''}
-      <details class="log" open><summary>Logs</summary><div class="term" tabindex="0" role="log" aria-label="Logs">${log || 'Nothing yet.'}</div></details></div>`;
+      ${f.source && up && quiet ? updateRow(r, v, u) : ''}
+      <details class="log" open><summary>Logs</summary><div class="term" tabindex="0" role="log" aria-label="Logs">${log || 'Nothing yet.'}</div></details></div></div>`;
   };
 
   const restartDialog = (r: Rental, v: Viewer, note: string): string => {
@@ -180,13 +212,15 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     const open = live.find((r) => r.id === req.query.open);
     const rows = await Promise.all(live.map(async (r) => {
       const o = r === open;
-      return `<div class="item" id="r-${esc(r.id)}"><div class="rent"><div><b>${esc(shortName(r))}</b><span>${kindPlan(r)}</span></div><div>${doing(r)}</div><div>${term(r, await rentals.hours.left(rentals.k.pool, r))}</div>${bars(r)}
-        <div class="acts">${openButton(r)}${pauseButton(r, v)}<a class="btn sm${rentals.renewable(r) ? ' pri' : ''}" href="/rentals${o ? '' : `?open=${esc(r.id)}`}#r-${esc(r.id)}" aria-expanded="${o}">${o ? 'Close' : rentals.renewable(r) ? 'Renew' : 'Manage'}</a></div></div>${o ? await manage(r, v) : ''}</div>`;
+      const u = await rentals.updateNow(r);
+      const moving = updating(r, u);
+      return `<div class="item" id="r-${esc(r.id)}"${moving && running(r) ? ` data-update="${esc(r.id)}" data-was="${u.phase}"` : ''}>${moving ? `<div class="load" role="progressbar" aria-label="Update of ${esc(shortName(r))}" aria-valuemin="0" aria-valuemax="3" aria-valuenow="${UPDATE_PHASES.indexOf(u.phase) + 1}"><i></i></div>` : ''}<div class="rent"><div><b>${esc(shortName(r))}</b><span>${kindPlan(r)}</span></div><div>${doing(r, u)}</div><div>${term(r, await rentals.hours.left(rentals.k.pool, r))}</div>${bars(r)}
+        <div class="acts">${openButton(r)}${pauseButton(r, v)}<a class="btn sm${rentals.renewable(r) ? ' pri' : ''}" data-fold="${o ? 'close' : 'open'}" href="/rentals${o ? '' : `?open=${esc(r.id)}`}#r-${esc(r.id)}" aria-expanded="${o}">${o ? 'Close' : rentals.renewable(r) ? 'Renew' : 'Manage'}</a></div></div>${o ? await manage(r, v, u) : ''}</div>`;
     }));
     const keep = plural(rentals.k.s.stoppedKeepDays, 'day');
     return send(reply, {
       // A page that reloads would throw away what is being typed, so with another rental open it stands still.
-      title: 'My Rentals', viewer: v, active: 'mine', refresh: (all.some(busy) || queue.some((e) => e.state === 'offered' && e.backend === 'hosting')) && (!open || busy(open)) ? 5 : !open && queue.some((e) => e.state === 'waiting') ? 30 : undefined, body: `
+      title: 'My Rentals', viewer: v, active: 'mine', still: rows.some((x) => x.includes(' data-update="')), refresh: (all.some(busy) || queue.some((e) => e.state === 'offered' && e.backend === 'hosting')) && (!open || busy(open)) ? 5 : !open && queue.some((e) => e.state === 'waiting') ? 30 : undefined, body: `
       <div class="head"><div><h1 class="t">My Rentals</h1><p class="lead">Your active services, recent services and their usage.</p></div><div class="state">${live.length} of ${(await rentals.limits()).maxActivePerUser} in use</div></div>
       ${notice(req)}${stubBanner()}
       <section class="blk"><h2 class="s">Active</h2><div class="list">${rows.join('') + waiting.join('') || '<div class="empty"><p>You have no active rentals.</p><a class="btn pri" href="/hosting">Deploy a website</a></div>'}</div></section>
@@ -252,8 +286,14 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
   act('restart', 'restarted', (v, id) => d.rentals.restart(user(v), id));
   act('rebuild', 'rebuild', (v, id) => d.rentals.rebuild(user(v), id));
   act('source', 'source', (v, id, b) => d.rentals.changeSource(user(v), id, b));
-  act('push-on', 'push_on', (v, id) => d.rentals.autoDeploy(user(v), id, true));
-  act('push-off', 'push_off', (v, id) => d.rentals.autoDeploy(user(v), id, false));
+  app.post<P>('/rentals/:id/auto-update', async (req, reply) => {
+    const v = checkCsrf(req);
+    const on = body(req).on === '1';
+    await rentals.autoUpdate(user(v), req.params.id, on);
+    const id = encodeURIComponent(req.params.id);
+    return reply.redirect(`/rentals?open=${id}&notice=${on ? 'auto_on' : 'auto_off'}#r-${id}`, 303);
+  });
+  act('ssh-key', 'ssh_key', (v, id, b) => rentals.changeSshKey(user(v), id, b.ssh_public_key));
   act('export', 'export', (v, id) => d.rentals.startExport(user(v), id));
   act('env', 'env', (v, id, b) => d.rentals.patchEnv(user(v), id, b.env, ([] as unknown[]).concat(b.unset ?? []).map(String)));
   act('delete', 'deleted', (v, id, b) => {
@@ -278,5 +318,10 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
   app.get('/v1/plans', async () => ({ items: (await d.rentals.plans()).map(({ id: _id, active: _a, sort_order: _s, ...p }) => p) }));
   app.get('/v1/rentals', async (req) => ({ items: (await d.rentals.mine(requireViewer(req).sub)).map(view) }));
   app.get<P>('/v1/rentals/:id/usage', async (req, reply) => reply.header('Cache-Control', 'no-store').send(await rentals.usageNow(requireViewer(req), req.params.id)));
+  app.get<P>('/v1/rentals/:id/update', async (req, reply) => {
+    const r = await rentals.owned(requireViewer(req), req.params.id);
+    const u = await rentals.updateNow(r);
+    return reply.header('Cache-Control', 'no-store').send({ phase: u?.phase ?? null, running_commit: u?.running_commit ?? null, failed: !!u?.failed });
+  });
   app.get<P>('/v1/rentals/:id', async (req) => view(await d.rentals.owned(requireViewer(req), req.params.id)));
 }

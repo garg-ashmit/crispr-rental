@@ -52,8 +52,6 @@ export interface AppDeps {
   minecraft?: { api: Minecraft; address: string };
   createdBy?: string;
   repoUrl?: string;
-  /** Campus Git signs its push messages with it. Unset: the address does not exist. */
-  pushSecret?: string;
   /** extra readiness checks (name -> check) */
   ready?: Record<string, () => Promise<unknown>>;
   logger?: boolean;
@@ -210,6 +208,6 @@ export async function buildApp(d: AppDeps): Promise<FastifyInstance> {
   registerAdmin(app, pages);
   registerMinecraft(app, pages);
   registerAdminApi(app, { rentals: d.rentals, oidc: d.oidc });
-  registerServices(app, { rentals: d.rentals, oidc: d.oidc, pushSecret: d.pushSecret, publicUrl: d.publicUrl, dataExport: !!d.dataExport });
+  registerServices(app, { rentals: d.rentals, oidc: d.oidc, publicUrl: d.publicUrl, dataExport: !!d.dataExport });
   return app;
 }

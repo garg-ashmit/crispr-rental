@@ -67,7 +67,7 @@ const rentals = new Rentals({
     tokenExemptRoles: config.tokenExemptRoles, limits: config.limits, expiringFraction: config.expiringFraction, graceFraction: config.graceFraction,
     provisionTimeoutSeconds: config.provisionTimeoutSeconds, rentalsPaused: config.rentalsPaused, stoppedKeepDays: config.stoppedKeepDays,
     failedKeepDays: config.failedKeepDays, autoExport: config.autoExport, restoreBackends: config.restoreBackends, usageKeepDays: config.usageKeepDays, envName: config.envName, appsDomain: config.appsDomain,
-    weekTz: config.weekTz, exportsBucket: config.s3?.exportsBucket ?? 'exports', pushFrom: config.push?.gitUrl,
+    weekTz: config.weekTz, exportsBucket: config.s3?.exportsBucket ?? 'exports', autoUpdate: config.autoUpdate,
   },
 });
 
@@ -76,7 +76,7 @@ const app = await buildApp({
   ledgerMode: ledger.mode, backendModes: Object.fromEntries(BACKENDS.map((b) => [b, config.backends[b].mode])),
   adminRequireMfa: config.adminRequireMfa, displayTz: config.displayTz, links: config.links, templateUrl: config.templateUrl, gamesUrl: config.gamesUrl, siteSleepMinutes: config.siteSleepMinutes, linuxSleepMinutes: config.linuxSleepMinutes, dataExport: config.dataExport,
   minecraft: config.minecraftAddress ? { address: config.minecraftAddress, api: config.backends['game-lobbies'].mode === 'http' ? createMinecraft(config.backends['game-lobbies'].url!.replace(/\/$/, ''), backendToken!) : createStubMinecraft() } : undefined,
-  createdBy: config.createdBy, repoUrl: config.repoUrl, pushSecret: config.push?.secret,
+  createdBy: config.createdBy, repoUrl: config.repoUrl,
   ready: { oidc: () => oidc.discovery() },
 });
 log = app.log;
@@ -90,7 +90,6 @@ const loops = [
     await rentals.billing.settleDue();
     await rentals.exports.poll();
     await rentals.lifecycle.purge();
-    await rentals.push.pass();
     await rentals.advanceQueue();
   }, config.lifecycleIntervalMs, failed('lifecycle pass')),
   startLoop(() => rentals.listings.work(), 5000, failed('listing files')),

@@ -1,5 +1,5 @@
-/** What other servers of the platform see: the staff app's numbers, pushes from Campus Git, and two copies of this app side by side. */
-import { createHmac, randomUUID } from 'node:crypto';
+/** What other servers of the platform see: the staff app's numbers and two copies of this app side by side. */
+import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import type { FastifyInstance } from 'fastify';
 import { createLocalJWKSet, exportJWK, generateKeyPair, type JWTVerifyGetKey, SignJWT } from 'jose';
@@ -14,8 +14,6 @@ import { ADMIN, DAY, HOUR, LINUX, OTHER, SITE, STUDENT, World, url } from './hel
 const suite = url ? describe : describe.skip;
 const ISSUER = 'https://one.example.test';
 const MFA = 'urn:crisper:mfa';
-const SECRET = 'p'.repeat(64);
-const GIT = 'https://git.example.test';
 const [A, B, C] = ['a', 'b', 'c'].map((x) => x.repeat(40)) as [string, string, string];
 
 suite('services', () => {
@@ -26,7 +24,7 @@ suite('services', () => {
     const f = (async () => new Response(JSON.stringify({ issuer: ISSUER, authorization_endpoint: `${ISSUER}/a`, token_endpoint: `${ISSUER}/t`, jwks_uri: `${ISSUER}/j` }))) as unknown as typeof fetch;
     return buildApp({
       pool: w.pool, rentals: w.rentals, oidc: new Oidc(w.pool, { issuer: ISSUER, clientId: 'rental-service', scopes: 'openid', redirectUri: 'http://x/cb', keys, fetch: f }), registry: new Registry(),
-      publicUrl: 'https://rent.example.test', cookieSecure: true, ledgerMode: 'http', backendModes: {}, adminRequireMfa: true, logger: false, issuer: ISSUER, pushSecret: SECRET,
+      publicUrl: 'https://rent.example.test', cookieSecure: true, ledgerMode: 'http', backendModes: {}, adminRequireMfa: true, logger: false, issuer: ISSUER,
     });
   };
   beforeAll(async () => {
@@ -34,7 +32,6 @@ suite('services', () => {
     key = pair.privateKey;
     foreign = (await generateKeyPair('ES256')).privateKey;
     keys = createLocalJWKSet({ keys: [{ ...(await exportJWK(pair.publicKey)), kid: 'k', alg: 'ES256' }] });
-    w.settings.pushFrom = GIT;
   });
   beforeEach(async () => { await w.reset(200); app = await make(); });
   afterEach(() => app.close());
@@ -142,154 +139,11 @@ suite('services', () => {
     });
   });
 
-  describe('push to deploy', () => {
-    let n = 0;
-    const push = (after: string, o: { ref?: string; repo?: Record<string, unknown>; secret?: string; event?: string; raw?: string } = {}) => {
-      const raw = o.raw ?? JSON.stringify({ n: ++n, ref: o.ref ?? 'refs/heads/main', after, repository: { clone_url: `${GIT}/a/site.git`, default_branch: 'main', private: false, ...o.repo } });
-      return app.inject({ method: 'POST', url: '/hooks/campus-git', payload: raw, headers: { 'content-type': 'application/json', 'x-forgejo-event': o.event ?? 'push', 'x-forgejo-signature': createHmac('sha256', o.secret ?? SECRET).update(raw).digest('hex') } });
-    };
-    const up = async (over: Record<string, string> = {}) => {
-      const r = await w.up(STUDENT, 'static-site', { ...SITE(`site-${++n}`), periods: '9', ...over });
-      await w.rentals.autoDeploy(STUDENT, r.id, true);
-      return r;
-    };
-    const puts = () => vi.spyOn(w.backends.hosting, 'put');
-
-    it('builds exactly the pushed commit, and the member sees it', async () => {
-      const c = await cookie(STUDENT);
-      const r = await w.up(STUDENT, 'static-site', { ...SITE('push-site'), periods: '9' });
-      const put = puts();
-      expect((await push(A)).json()).toEqual({ rentals: 0 }); // off until the member switches it on
-      expect(await page(c, `/rentals?open=${r.id}`)).toContain('Deploy on every push: off');
-      expect((await form(c, `/rentals/${r.id}/push-on`)).statusCode).toBe(303);
-      const res = await push(A);
-      expect([res.statusCode, res.json()]).toEqual([202, { rentals: 1 }]);
-      expect(await w.rentals.push.pass()).toBe(1);
-      expect(put.mock.calls).toEqual([[r.id, expect.objectContaining({ owner_sub: STUDENT.sub, spec: expect.objectContaining({ app: 'push-site', git_ref: A }) })]]);
-      expect(await page(c, `/rentals?open=${r.id}`)).toContain('aaaaaaaa was sent to be built');
-      expect((await w.get(r.id)).spec.git_ref).toBeUndefined(); // still follows the branch
-      expect(await w.rentals.push.pass()).toBe(0);
-      await form(c, `/rentals/${r.id}/push-off`);
-      expect((await push(B)).json()).toEqual({ rentals: 0 });
-    });
-
-    it('refuses a wrong, missing or misplaced signature', async () => {
-      await up();
-      expect((await push(A, { secret: 'q'.repeat(64) })).statusCode).toBe(401);
-      const raw = JSON.stringify({ ref: 'refs/heads/main', after: A });
-      for (const sig of [undefined, '', '00', 'z'.repeat(64), createHmac('sha256', SECRET).update(`${raw} `).digest('hex')]) {
-        expect((await app.inject({ method: 'POST', url: '/hooks/campus-git', payload: raw, headers: { 'content-type': 'application/json', 'x-forgejo-event': 'push', ...(sig === undefined ? {} : { 'x-forgejo-signature': sig }) } })).statusCode).toBe(401);
-      }
-      expect(await w.rentals.push.pass()).toBe(0);
-    });
-
-    it('ignores what is not a push to the followed branch of a public repository', async () => {
-      await up();
-      expect((await push(A, { ref: 'refs/heads/other' })).json()).toEqual({ rentals: 0 });
-      expect((await push(A, { repo: { clone_url: `${GIT}/a/site2.git` } })).json()).toEqual({ rentals: 0 });
-      for (const o of [{ ref: 'refs/tags/main' }, { repo: { private: true } }, { repo: { private: undefined } }, { event: 'action_run_success' }, { raw: 'nope' }, { raw: 'null' }]) expect((await push(A, o)).json()).toHaveProperty('ignored');
-      expect((await push('0'.repeat(40))).json()).toHaveProperty('ignored');
-      expect((await push('main; rm -rf /')).json()).toHaveProperty('ignored');
-    });
-
-    it('follows the branch the member chose, and knows an address by any spelling', async () => {
-      await up({ git_ref: 'live', git_url: `${GIT}/A/Site` });
-      expect((await push(A)).json()).toEqual({ rentals: 0 });
-      expect((await push(A, { ref: 'refs/heads/live' })).json()).toEqual({ rentals: 1 });
-    });
-
-    it('takes a repeated message once: an old push cannot bring an old version back', async () => {
-      await up();
-      const raw = JSON.stringify({ ref: 'refs/heads/main', after: A, repository: { clone_url: `${GIT}/a/site.git`, default_branch: 'main', private: false } });
-      expect((await push('', { raw })).json()).toEqual({ rentals: 1 });
-      await push(B);
-      expect((await push('', { raw })).json()).toEqual({ ignored: 'repeated' });
-      const put = puts();
-      await w.rentals.push.pass();
-      expect(put.mock.calls.map((x) => (x[1].spec as { git_ref: string }).git_ref)).toEqual([B]); // two pushes at once, one build
-    });
-
-    it('waits for a silent platform and for a stopped rental, and says when the platform refuses', async () => {
-      const r = await up();
-      const put = puts();
-      put.mockRejectedValueOnce(new BackendError(503, 'x', 'down'));
-      await push(A);
-      expect(await w.rentals.push.pass()).toBe(0);
-      expect(await w.rentals.push.pass()).toBe(0); // not again at once
-      w.jump(61);
-      expect(await w.rentals.push.pass()).toBe(1);
-      await w.rentals.stop(STUDENT, r.id);
-      await push(B);
-      expect(await w.rentals.push.pass()).toBe(0);
-      await w.rentals.resume(STUDENT, r.id, 1);
-      await w.pass(30, 10);
-      expect(await w.rentals.push.pass()).toBe(1);
-      expect(await w.rentals.push.get(r.id)).toMatchObject({ deployed_commit: B, pending_commit: null });
-      put.mockRejectedValueOnce(new BackendError(400, 'x', 'no such commit'));
-      await push(C);
-      await w.rentals.push.pass();
-      expect(await w.rentals.push.get(r.id)).toMatchObject({ deployed_commit: B, pending_commit: null, message: 'cccccccc was not built: no such commit' });
-    });
-
-    it('keeps a push that arrives while the one before is being handed over', async () => {
-      const r = await up();
-      await push(A);
-      puts().mockImplementationOnce(async (id) => { await push(B); return { rental_id: id, state: 'running', endpoints: [], message: '' }; });
-      await w.rentals.push.pass();
-      expect(await w.rentals.push.get(r.id)).toMatchObject({ deployed_commit: A, pending_commit: B });
-      await w.rentals.push.pass();
-      expect(await w.rentals.push.get(r.id)).toMatchObject({ deployed_commit: B, pending_commit: null });
-    });
-
-    it('goes back to the branch with "Deploy again", and forgets pushes when the source changes', async () => {
-      const r = await up();
-      await push(A); await w.rentals.push.pass();
-      const put = puts(), rebuild = vi.spyOn(w.backends.hosting, 'rebuild');
-      await w.rentals.rebuild(STUDENT, r.id);
-      expect((put.mock.calls[0]![1].spec as { git_ref?: string }).git_ref).toBeUndefined();
-      await w.rentals.rebuild(STUDENT, r.id);
-      expect([put.mock.calls.length, rebuild.mock.calls.length]).toEqual([1, 1]);
-      await push(B);
-      await w.rentals.changeSource(STUDENT, r.id, { git_url: 'https://elsewhere.test/a/b' });
-      expect(await w.rentals.push.get(r.id)).toMatchObject({ enabled: false, pending_commit: null, deployed_commit: null });
-      await expect(w.rentals.autoDeploy(STUDENT, r.id, true)).rejects.toMatchObject({ status: 409 });
-      await expect(w.rentals.autoDeploy(OTHER, r.id, false)).rejects.toMatchObject({ status: 404 });
-    });
-
-    it('builds at most 20 pushes a day, then the newest one', async () => {
-      const r = await up({ periods: '9' });
-      const put = puts();
-      for (let i = 0; i < 22; i++) { await push(i.toString(16).padStart(40, 'd')); w.jump(60); await w.rentals.push.pass(); }
-      expect(put).toHaveBeenCalledTimes(20);
-      expect((await w.rentals.push.get(r.id))!.message).toContain('At most 20');
-      w.jump(DAY - 21 * 60 + 60);
-      await w.rentals.push.pass();
-      expect((await w.rentals.push.get(r.id))!.deployed_commit).toBe((21).toString(16).padStart(40, 'd'));
-    });
-
-    it('is not there at all without the secret', async () => {
-      w.build({ pushFrom: undefined });
-      const r = await w.up(STUDENT, 'static-site', { ...SITE('plain'), periods: '9' });
-      const plain = await buildApp({ pool: w.pool, rentals: w.rentals, oidc: new Oidc(w.pool, { issuer: ISSUER, clientId: 'x', scopes: 'openid', redirectUri: 'http://x' }), registry: new Registry(), publicUrl: 'https://x.test', cookieSecure: true, ledgerMode: 'http', backendModes: {}, adminRequireMfa: true, logger: false, issuer: ISSUER });
-      expect((await plain.inject({ method: 'POST', url: '/hooks/campus-git', payload: '{}', headers: { 'content-type': 'application/json' } })).statusCode).toBe(404);
-      expect(await page(await cookie(STUDENT), `/rentals?open=${r.id}`, plain)).not.toContain('every push');
-      await plain.close();
-    });
-
-    it('opens the rental form with the repository filled in', async () => {
-      const to = String((await app.inject(`/deploy?git_url=${encodeURIComponent(`${GIT}/a/b.git"><script>`)}`)).headers.location);
-      expect(to).toMatch(/^\/hosting\?git_url=https%3A%2F%2Fgit\.example\.test/);
-      expect((await app.inject({ url: to, headers: { accept: 'text/html' } })).body).not.toContain('<script>');
-      expect(await page(await cookie(STUDENT), `/hosting?git_url=${encodeURIComponent(`${GIT}/a/b.git`)}`)).toContain(`value="${GIT}/a/b.git"`);
-    });
-  });
-
   it('keeps the addresses for servers away from visitors who come through the gate', async () => {
     for (const p of ['/metrics', '/metrics?x', '/v1/moderation/summary']) {
       expect((await app.inject({ url: p, headers: { 'x-forwarded-for': '10.9.9.9' } })).statusCode).toBe(404);
       expect((await app.inject(p)).statusCode).not.toBe(404);
     }
-    expect((await app.inject({ method: 'POST', url: '/hooks/campus-git', payload: '{}', headers: { 'x-forwarded-for': '10.9.9.9', 'content-type': 'application/json' } })).statusCode).toBe(404);
     expect((await app.inject({ url: '/healthz', headers: { 'x-forwarded-for': '10.9.9.9' } })).statusCode).toBe(200);
   });
 
@@ -336,7 +190,7 @@ suite('services', () => {
     const first = w.rentals;
     w.build();
     const engines = [first, w.rentals];
-    const work = () => Promise.all(engines.map(async (e) => { while ((await e.lifecycle.tick()) > 0); await e.metering.pass(); await e.billing.settleDue(); await e.push.pass(); }));
+    const work = () => Promise.all(engines.map(async (e) => { while ((await e.lifecycle.tick()) > 0); await e.metering.pass(); await e.billing.settleDue(); }));
     await work(); w.jump(6); await work();
     expect(await page(c, `/rentals?open=${id}`, other)).toContain('dotc g');
     await form(c, `/rentals/${id}/stop`, {}, other);

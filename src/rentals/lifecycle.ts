@@ -1,11 +1,10 @@
 import type pg from 'pg';
-import { type BackendRental, BackendError } from '../backends/types.js';
+import { type BackendRental, BackendError, type UpdateInfo } from '../backends/types.js';
 import { tx } from '../db.js';
 import { LedgerError } from '../ledger/client.js';
 import type { Billing } from './billing.js';
 import { emitDeletionReminder, emitLifecycle, emitNotice, setState } from './events.js';
 import type { Hours } from './hours.js';
-import { deployedSpec } from './push.js';
 import { EXPORT_DAYS, type Exports } from './exports.js';
 import { type BillingPeriod, type Core, type Rental, DAY_MS, LIVE_STATES, NEVER, audit, lockRental, periodSeconds, updateRental } from './types.js';
 
@@ -89,7 +88,7 @@ export class Lifecycle {
       let b: BackendRental;
       if (r.pending_op === 'resume') b = await backend.resume(r.id);
       else {
-        const spec = await deployedSpec(c, r);
+        const { spec } = r;
         b = await backend.put(r.id, { owner_sub: r.owner_sub, plan: r.resources, spec: env ? { ...spec, env } : spec, ...(r.restore_from ? { restore_from: r.restore_from } : {}) });
         // A PUT keeps a suspended rental suspended (a retry after a failure).
         if (b.state === 'suspended') b = await backend.resume(r.id);
@@ -127,14 +126,14 @@ export class Lifecycle {
       if (r.period === 'week') await this.billing.payNow(c, p);
       await audit(this.k, c, 'system', 'started', r.id);
       return setState(this.k, c, r, 'active', 'backend_running', {
-        backend_state: b.state, endpoints: b.endpoints, message: b.message, active_until: ends, started_at: r.started_at ?? now, running_since: now, paused_at: null, pause_reason: null, periods_used: r.periods_used + 1,
+        backend_state: b.state, endpoints: b.endpoints, message: b.message, update_info: b.update ?? null, active_until: ends, started_at: r.started_at ?? now, running_since: now, paused_at: null, pause_reason: null, periods_used: r.periods_used + 1,
         run_first_period: r.periods_used, unbilled_seconds: 0, grace_until: null, backend_failed_at: null, backend_checked_at: now, next_check_at: now,
       });
     }
     if (b.state === 'failed' || b.state === 'deleted') return this.fail(c, r, 'backend_failed', b.message || 'It could not be started.');
     if (b.state === 'suspended') return this.fail(c, r, 'backend_suspended', b.message || 'The platform stopped it before it was ready.');
     if (this.timedOut(r)) return this.fail(c, r, 'provision_timeout', 'Getting it ready took too long. You were not charged.');
-    await updateRental(this.k, c, r.id, { backend_state: b.state, message: b.message, next_check_at: this.later(3000) });
+    await updateRental(this.k, c, r.id, { backend_state: b.state, message: b.message, update_info: b.update ?? null, next_check_at: this.later(3000) });
   }
 
   /** Could not start, or was lost. Nothing is charged for a period that never began. */
@@ -179,7 +178,8 @@ export class Lifecycle {
       }
       // Somebody or something started what is paused: the hours would run without anybody knowing.
       if (b?.state === 'running' && r.paused_at) await this.k.backends[r.backend].suspend(r.id).catch(() => undefined);
-      if (b) await updateRental(this.k, c, r.id, { backend_state: b.state, ...(r.paused_at ? {} : { message: b.message }), backend_failed_at: b.state === 'failed' ? r.backend_failed_at ?? now : null, ...(b.endpoints.length ? { endpoints: b.endpoints } : {}), backend_checked_at: now });
+      if (b?.update) await this.tellFailedUpdate(c, r, b.update);
+      if (b) await updateRental(this.k, c, r.id, { update_info: b.update ?? null, backend_state: b.state, ...(r.paused_at ? {} : { message: b.message }), backend_failed_at: b.state === 'failed' ? r.backend_failed_at ?? now : null, ...(b.endpoints.length ? { endpoints: b.endpoints } : {}), backend_checked_at: now });
       else await updateRental(this.k, c, r.id, { backend_checked_at: now });
     }
 
@@ -202,6 +202,16 @@ export class Lifecycle {
       }
     }
     await updateRental(this.k, c, r.id, { next_check_at: now < warnAt ? earliest(this.nextCheck(p), warnAt) : this.nextCheck(p) });
+  }
+
+  /** An automatic update that failed: one notice per commit (or per trouble with the repository), however often we look. */
+  private async tellFailedUpdate(c: pg.PoolClient, r: Rental, u: UpdateInfo): Promise<void> {
+    const about = u.failed && (u.failed.commit ?? `repository: ${u.failed.reason}`);
+    if (!u.auto || !about || about === r.update_notified) return;
+    // The member pressed "Update now" and is looking at the page.
+    const byHand = (await c.query(`SELECT 1 FROM audit_log WHERE rental_id = $1 AND action IN ('rebuild', 'source') AND created_at > $2 LIMIT 1`, [r.id, new Date(this.k.now().getTime() - 30 * 60_000)])).rowCount;
+    if (!byHand) await emitNotice(this.k, c, r, r.state, 'update_failed');
+    await updateRental(this.k, c, r.id, { update_notified: about });
   }
 
   /** Two notices, and a pause when the hours of the week are used up. Nothing is deleted. */

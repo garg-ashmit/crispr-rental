@@ -51,14 +51,14 @@ export function initials(v: Viewer): string {
 
 const signOut = (v: Viewer) => `<form method="post" action="/logout"><input type="hidden" name="csrf" value="${esc(v.csrf)}"><button type="submit">Sign out</button></form>`;
 
-export function page(o: { title: string; viewer?: Viewer; body: string; active?: Section | 'docs' | 'admin'; refresh?: number }): string {
+export function page(o: { title: string; viewer?: Viewer; body: string; active?: Section | 'docs' | 'admin'; refresh?: number; /** Without the script the page is loaded again now and then. */ still?: boolean }): string {
   const v = o.viewer;
   const admin = !!v?.roles.includes('admin');
   const staff = admin || !!v?.roles.includes('moderator');
   const on = (id: string) => (o.active === id ? ' class="on" aria-current="page"' : '');
   const list = SECTIONS.map((s) => `<a href="${s.href}">${s.name}</a>`).join('');
   return `<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
-${o.refresh ? `<meta http-equiv="refresh" content="${o.refresh}">` : ''}<title>${esc(o.title)} · Rentals</title><link rel="icon" href="/assets/logo-on-light.png"><link rel="stylesheet" href="${CSS}"><script type="module" src="${JS}"></script></head>
+${o.refresh ? `<meta http-equiv="refresh" content="${o.refresh}">` : o.still ? '<noscript><meta http-equiv="refresh" content="20"></noscript>' : ''}<title>${esc(o.title)} · Rentals</title><link rel="icon" href="/assets/logo-on-light.png"><link rel="stylesheet" href="${CSS}"><script type="module" src="${JS}"></script></head>
 <body><div class="shell">
 <header class="tb"><div class="tb-in"><a class="mbtn" href="#menu" aria-label="Open the menu"><svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" aria-hidden="true"><path d="M4 7h16M4 12h16M4 17h16"/></svg></a>
 <a class="brand" href="/"><img src="/assets/logo-on-light.png" alt="">Rentals</a>

@@ -156,10 +156,6 @@ describe('outside development', () => {
       expect((e as Error).message).not.toContain('hunter2');
     }
   });
-  it('wants both halves of push to deploy', () => {
-    expect(() => loadConfig({ ...good, PUSH_WEBHOOK_SECRET: 'x'.repeat(64) })).toThrow(/CAMPUS_GIT_URL/);
-    expect(() => loadConfig({ ...good, PUSH_WEBHOOK_SECRET: 'short', CAMPUS_GIT_URL: 'https://git.example.org' })).toThrow(/32/);
-  });
 });
 
 describe('events that cannot be handled yet', () => {

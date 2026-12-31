@@ -75,9 +75,6 @@ services:
       STATIC_TEMPLATE_URL: ${STATIC_TEMPLATE_URL:-}
       CREATED_BY: ${CREATED_BY:-}
       REPO_URL: ${REPO_URL:-}
-      # Push to deploy: both or neither. The secret is PUSH_WEBHOOK_SECRET of Campus Git.
-      CAMPUS_GIT_URL: ${CAMPUS_GIT_URL:-}
-      PUSH_WEBHOOK_SECRET: ${PUSH_WEBHOOK_SECRET:-}
       # Ledger
       LEDGER_MODE: ${LEDGER_MODE:-}
       LEDGER_URL: ${LEDGER_URL:-}
@@ -118,6 +115,8 @@ services:
       MINECRAFT_ADDRESS: ${MINECRAFT_ADDRESS:-}
       # Platforms that can fill a new rental from a copy, for example "hosting,linux-instances". Empty: copies can only be downloaded.
       RESTORE_FROM_COPY: ${RESTORE_FROM_COPY:-}
+      # Hosting follows repositories by itself (spec.auto_update). Switch it on when its version can do that; before, the form does not offer it.
+      AUTO_UPDATE_ENABLED: ${AUTO_UPDATE_ENABLED:-false}
       # Policy
       RENTALS_PAUSED: ${RENTALS_PAUSED:-false}
       MAX_ACTIVE_RENTALS_PER_USER: ${MAX_ACTIVE_RENTALS_PER_USER:-3}

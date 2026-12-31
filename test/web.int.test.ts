@@ -48,7 +48,6 @@ suite('web', () => {
     }
     expect((await app.inject('/')).headers.location).toBe('/hosting');
     expect((await app.inject('/plans/playground-small')).headers.location).toBe('/linux?plan=playground-small');
-    expect((await app.inject('/deploy?git_url=https://git.example.test/a/b')).headers.location).toBe('/hosting?git_url=https%3A%2F%2Fgit.example.test%2Fa%2Fb');
     expect((await app.inject('/hosting?git_url=%22%3E%3Cb%3E')).body).toContain('value="&quot;&gt;&lt;b&gt;"');
   });
 
@@ -73,7 +72,7 @@ suite('web', () => {
     expect(await list()).toMatch(/Hosting, Small<\/span>[^]*Paid until Fri, 27 Nov<\/span><span>1 token per week/);
     expect(await list()).toContain('href="https://my-site.apps.example.org"');
     const open = await list(true);
-    for (const t of ['Environment variables (0)', 'simulated log', 'simulated build log', 'Redeploy', 'Tokens for the current week are not returned.']) expect(open).toContain(t);
+    for (const t of ['Environment variables (0)', 'simulated log', 'simulated build log', 'Update now', 'Tokens for the current week are not returned.']) expect(open).toContain(t);
     expect(open).not.toContain('Renew');
 
     await s.post(`/rentals/${id}/env`, { env: 'A=1\nB=2' });
@@ -82,7 +81,7 @@ suite('web', () => {
     expect((await s.post(`/rentals/${id}/restart`)).headers.location).toContain('notice=restarted');
     expect((await s.post(`/rentals/${id}/rebuild`)).headers.location).toContain('notice=rebuild');
     await s.post(`/rentals/${id}/source`, { root_dir: 'apps/web', git_url: 'https://git.example.test/a/site.git', git_ref: 'v2' });
-    expect((await w.get(id)).spec).toEqual({ app: 'my-site', port: 8080, root_dir: 'apps/web', git_ref: 'v2', git_url: 'https://git.example.test/a/site.git' });
+    expect((await w.get(id)).spec).toEqual({ app: 'my-site', auto_update: false, port: 8080, root_dir: 'apps/web', git_ref: 'v2', git_url: 'https://git.example.test/a/site.git' });
 
     expect((await s.post(`/rentals/${id}/stop`)).headers.location).toBe('/rentals?notice=stopped');
     expect(await list()).toMatch(/Ended in the last 7 days[^]*my-site[^]*Deleted on Fri, 27 Nov/);

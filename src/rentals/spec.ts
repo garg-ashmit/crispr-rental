@@ -62,12 +62,12 @@ export function parseSource(input: Record<string, unknown>): { git_url: string; 
 }
 
 /** `offer`: what the platform has at the moment. */
-export function buildSpec(backend: string, input: Record<string, unknown>, offer: { games?: Game[]; images?: Image[]; excluded?: string[] } = {}, appsDomain = 'apps.example.test'): { spec: Record<string, unknown>; label: string; claim?: string } {
+export function buildSpec(backend: string, input: Record<string, unknown>, offer: { games?: Game[]; images?: Image[]; excluded?: string[]; autoUpdate?: boolean } = {}, appsDomain = 'apps.example.test'): { spec: Record<string, unknown>; label: string; claim?: string } {
   if (backend === 'hosting') {
     const app = str(input.app).toLowerCase();
     const problem = nameProblem(app);
     if (problem) throw bad(problem);
-    return { spec: { app, ...(input.src === 'image' ? parseImage(input) : { ...parseSource(input), port: 8080 }) }, label: `${app}.${appsDomain}`, claim: app };
+    return { spec: { app, ...(input.src === 'image' ? parseImage(input) : { ...parseSource(input), port: 8080, ...(offer.autoUpdate ? { auto_update: input.auto === '1' } : {}) }) }, label: `${app}.${appsDomain}`, claim: app };
   }
   if (backend === 'linux-instances') {
     const images = offer.images ?? FALLBACK_IMAGES;

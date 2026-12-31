@@ -2,7 +2,7 @@ RUNBOOK   (version 0.3.0)        what it is and how it works: README.md
 ======================================================================
 What it is   The rental core: catalogue, tokens (one hold per period), lifecycle, metering, exports, portal, admin. Port 18400.
              It never runs student code. Node 22, Fastify, PostgreSQL ("rental"), RabbitMQ, sign-in through "Crispr One", an OpenID Connect provider with a token ledger that is a separate project.
-Code         src/rentals/  service.ts (what members do)  lifecycle.ts (the engine)  billing.ts (periods and the ledger)  metering.ts  exports.ts  push.ts (push to deploy)  hours.ts (running hours)  places.ts (load and queue)  listings.ts
+Code         src/rentals/  service.ts (what members do)  lifecycle.ts (the engine)  billing.ts (periods and the ledger)  metering.ts  exports.ts  hours.ts (running hours)  places.ts (load and queue)  listings.ts
              problems.ts (what admins must look at)  admin.ts  spec.ts
              src/backends/ (operations, http driver, stub, off)   src/ledger/   src/events/   src/outbox/   src/inbox.ts (bell)   src/web/ (pages, no scripts)   migrations/
 
@@ -30,7 +30,7 @@ START FROM NOTHING   (a Linux server with Docker and its compose plugin)
 RELEASES   (after the setup stage) deploy/release.sh <new tag> <old tag>, by hand or by a deploy agent. Needs IMAGE_REPO in .env and docker login to ghcr.io.
   It pulls first, checks the settings with the new version, migrates, starts, and succeeds only when /readyz answers.
   WAY BACK: release.sh <old tag> <new tag>. Migrations only add, so the version before runs on the newer schema. The database is not turned back.
-            EXCEPTION: from 0.5.0 (plans by the week) back to 0.4.0 the older version does not understand the new plans. There the way back is the dump made before the update (restore.sh).
+            EXCEPTION: from 0.5.0 or newer (plans by the week) back to 0.4.0 the older version does not understand the new plans. There the way back is the dump made before the update (restore.sh).
 
 BACKUP AND RESTORE
   backup.sh   -> ../backups/rental-<time>.pgdump, 7 days kept. The database is all there is: no files. Not in it: sessions (people sign in again) and .env (make new secrets).
@@ -60,7 +60,6 @@ SETTINGS   deploy/.env; every name with its default is in deploy/docker-compose.
                                 off (the default) hides the plans of a platform that is not connected; rentals there cannot be started
   APPS_DOMAIN                   sites.example.net                        (!) once hosting is on. A SEPARATE domain for student sites, same value as in hosting. Refused
                                 when it is the domain of this app, the login or a link of the top bar: a stranger's site could set cookies for them
-  CAMPUS_GIT_URL                https://git.example.org                  with PUSH_WEBHOOK_SECRET it switches push to deploy on. Both or neither
   S3_ENDPOINT                   https://files.example.org                export downloads; an address the member's browser can reach.
                                 UNSET = EXPORTS OFF: no page offers one, and after a term the data itself stays on the platform for STOPPED_KEEP_DAYS and is then deleted without a copy.
                                 Set it only when the platforms make exports too.
@@ -72,6 +71,7 @@ SETTINGS   deploy/.env; every name with its default is in deploy/docker-compose.
   SITE_SLEEP_MINUTES, LINUX_SLEEP_MINUTES    unset                      said on the pages; the same values as on the platforms (0 or unset: not mentioned)
   DATA_EXPORT_ENABLED           false                                    true: Crispr One may collect a person's data here (token for urn:crisper:export, scope export:read, client crisper-one)
   MINECRAFT_ADDRESS             unset                                    minecraft.example.org: shows the page Hosted Servers; game-lobbies must have the game accounts
+  AUTO_UPDATE_ENABLED           false                                    true when hosting can follow a repository by itself (spec.auto_update): the switch "Update after every merge"
   RESTORE_FROM_COPY             unset                                    hosting,linux-instances once both can fill a new rental from a copy (restore_from); until then the page offers only the download
   CREATED_BY, REPO_URL          unset                                    name in the footer; https address of the public repository ("Star the repository")
   RENTALS_PAUSED                false                                    true: no new rentals for anybody, without exceptions (the admin page has the same switch, with a list of people who may rent anyway)
@@ -84,7 +84,6 @@ SECRETS (names)                 made by                                         
   AMQP_URL (!)                  the operator of the broker                                   make the broker password new, set-env.sh --broker <file>, up.sh
   LEDGER_CLIENT_SECRET (!), BACKEND_CLIENT_SECRET (once a platform is on)
                                 Crispr One, service client "rental-service": the same secret in both    new secret there, set-env.sh for both, up.sh
-  PUSH_WEBHOOK_SECRET           the Git server                                               new one there, set-env.sh, up.sh
   UPLOADS_S3_SECRET_KEY         the object storage: a key for the bucket of game files only  new key there, set-env.sh, up.sh
   S3_ACCESS_KEY, S3_SECRET_KEY  the object storage: a key that may only read "exports"       new key there, set-env.sh, up.sh
 
@@ -93,8 +92,6 @@ CONNECTING
                  (b) service client "rental-service": ledger:hold ledger:spend ledger:read rental:backend.
                  It must offer: OpenID Connect with ES256, "roles" and "acr" in the tokens, client credentials with a "resource", the ledger calls of src/ledger/client.ts.
   A platform     BACKEND_<NAME>_MODE=http and _URL, BACKEND_CLIENT_SECRET; its certificate (PEM) into deploy/certs/backends-ca.pem. Certificate checking is never switched off.
-  Git server     (Forgejo) PUSH_WEBHOOK_URL=http://10.0.0.21:18400/hooks/campus-git there; the signature (X-Forgejo-Signature) is checked here. DEPLOY_URL=<PUBLIC_URL>/deploy.
-                 A member switches "Deploy on every push" on per rental. Built is exactly the pushed commit, at most 20 a day. .crispr.yml and "after tests" are not supported.
   The broker     user "rental-service" may create nothing. It writes to crisper.events (only rental.lifecycle_changed) and reads rental-service.events (user.deleted,
                  rental.state_changed) and rental-service.events.dlq. The operator of the broker makes the queues (test/broker.int.test.ts, makeQueues and rights, shows them exactly);
                  the app checks that they are there and otherwise waits: 5 s, 10 s ... 60 s. No retry queue: a failed event is kept and tried again here, 10 times, 30 s apart.

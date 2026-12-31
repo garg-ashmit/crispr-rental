@@ -1,6 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import type { Db } from '../db.js';
-import { type Backend, BackendError, type BackendRental, type BackendState, type Endpoint } from './types.js';
+import { type Backend, BackendError, type BackendRental, type BackendState, type Endpoint, type UpdateInfo } from './types.js';
 
 /**
  * STUB backend with the same operations as a real one (types.ts), in this process, so the core can be built and shown before the real backends are live.
@@ -32,8 +32,22 @@ export function createStubBackend(name: string, pool: Db, opts: { provisionSecon
     failed: 'Provisioning failed (simulated failure).',
     deleted: 'Deleted.',
   };
+  // An update of the demo takes a few seconds and shows its three steps. Nothing is built.
+  const updates = new Map<string, number>();
+  const update = (r: Row): UpdateInfo | undefined => {
+    if (name !== 'hosting' || !r.spec.git_url) return undefined;
+    const began = updates.get(r.rental_id);
+    const s = began === undefined ? Infinity : (now().getTime() - began) / 1000;
+    const fails = String(r.spec.git_ref ?? '').startsWith('fail');
+    const done = began !== undefined && s >= 12;
+    return {
+      auto: r.spec.auto_update === true, phase: s < 3 ? 'downloading' : s < 9 ? 'building' : s < 12 ? 'starting' : null, running_commit: (done && !fails ? 'c81d2e4' : '67bc693').padEnd(40, '0'),
+      updated_at: (done && !fails ? new Date(began + 12_000) : r.ready_at).toISOString(), checked_at: r.spec.auto_update === true ? new Date(Math.floor(now().getTime() / 300_000) * 300_000).toISOString() : null,
+      failed: done && fails ? { commit: '9a4f0b7'.padEnd(40, '0'), reason: 'npm run build ended with an error.' } : null,
+    };
+  };
   const view = (r: Row): BackendRental => ({
-    rental_id: r.rental_id, state: r.state, message: MESSAGE[r.state], endpoints: r.state === 'running' ? endpoints(r.rental_id, r.spec) : [],
+    ...(update(r) ? { update: update(r)! } : {}), rental_id: r.rental_id, state: r.state, message: MESSAGE[r.state], endpoints: r.state === 'running' ? endpoints(r.rental_id, r.spec) : [],
   });
 
   async function setState(id: string, from: BackendState[], to: BackendState): Promise<void> {
@@ -129,7 +143,15 @@ export function createStubBackend(name: string, pool: Db, opts: { provisionSecon
         finished_at: r.state === 'pending' ? null : r.ready_at.toISOString(),
       }];
     },
-    rebuild: async (id) => { await existing(id); },
+    rebuild: async (id) => { await existing(id); if (!updates.has(id) || now().getTime() - updates.get(id)! >= 12_000) updates.set(id, now().getTime()); },
+    async setAutoUpdate(id, enabled) {
+      await existing(id);
+      await pool.query(`UPDATE backend_stub.rentals SET spec = jsonb_set(spec, '{auto_update}', to_jsonb($2::boolean)), updated_at = $3 WHERE rental_id = $1`, [id, enabled, now()]);
+    },
+    async setSshKey(id, key) {
+      if ((await existing(id)).state !== 'running') throw new BackendError(409, 'not_running', 'Resume first');
+      await pool.query(`UPDATE backend_stub.rentals SET spec = jsonb_set(spec, '{ssh_public_key}', to_jsonb($2::text)), updated_at = $3 WHERE rental_id = $1`, [id, key, now()]);
+    },
     buildLog: async (id) => { await existing(id); return 'simulated build log\nstep 1: clone\nstep 2: build\nstep 3: done\n'; },
     games: async () => [{ id: 'campus-claim', name: 'Campus Claim' }],
     capacity: async () => {

@@ -1,5 +1,5 @@
 import type { Counter } from 'prom-client';
-import type { Backend, Endpoint, PlanObject } from '../backends/types.js';
+import type { Backend, Endpoint, PlanObject, UpdateInfo } from '../backends/types.js';
 import type { BackendName } from '../config.js';
 import type { Db, Q } from '../db.js';
 import type { Ledger } from '../ledger/client.js';
@@ -45,6 +45,7 @@ export interface Rental {
   deletion_notices: number; backend_failed_at: Date | null; delete_requested_at: Date | null;
   kind: Kind; weekly_hours: number | null;
   kept_until: Date | null; purge_copy: boolean; restore_from: string | null; restored_rental: string | null;
+  update_info: UpdateInfo | null; update_notified: string | null;
   paused_at: Date | null; pause_reason: 'member' | 'hours' | 'idle' | null; running_since: Date | null; hours_week: Date | null; hours_notices: number;
   // the terms agreed when renting
   period: Period; units_per_period: number; price_per_period: number; ledger_reason: string; max_periods: number; resources: PlanObject;
@@ -83,8 +84,8 @@ export interface Settings {
   weekTz: string;
   /** Student sites are at <name>.<appsDomain>; the same value as in hosting. */
   appsDomain: string;
-  /** Campus Git's public address, when its push messages can be checked. Unset: push to deploy is not offered. */
-  pushFrom?: string;
+  /** Hosting can follow a repository by itself. */
+  autoUpdate: boolean;
 }
 
 export interface Log {
@@ -134,7 +135,7 @@ export function bookable(r: Pick<Rental, 'max_periods' | 'periods_planned' | 'pe
 export async function updateRental(k: Core, c: Q, id: string, fields: Partial<Rental>): Promise<void> {
   const cols: Record<string, unknown> = { ...fields, updated_at: k.now() };
   // node-postgres would turn a JavaScript array into a PostgreSQL array; these two columns are jsonb.
-  for (const j of ['endpoints', 'stop_request', 'spec']) if (cols[j]) cols[j] = JSON.stringify(cols[j]);
+  for (const j of ['endpoints', 'stop_request', 'spec', 'update_info']) if (cols[j]) cols[j] = JSON.stringify(cols[j]);
   const keys = Object.keys(cols);
   await c.query(`UPDATE rentals SET ${keys.map((key, i) => `${key} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...keys.map((key) => cols[key])]);
 }

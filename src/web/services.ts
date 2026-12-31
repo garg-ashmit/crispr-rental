@@ -3,16 +3,15 @@ import type { Oidc } from '../auth/oidc.js';
 import { HttpProblem } from '../problem.js';
 import { exportPerson } from '../rentals/export-data.js';
 import type { Rentals } from '../rentals/service.js';
-import { signedBy } from '../rentals/push.js';
 
 const PER_MINUTE = 60;
 
 /** Addresses for other servers of the platform. Browsers never need them; the gate does not pass them on. */
-export function registerServices(app: FastifyInstance, d: { rentals: Rentals; oidc: Oidc; pushSecret?: string; publicUrl: string; dataExport: boolean }): void {
+export function registerServices(app: FastifyInstance, d: { rentals: Rentals; oidc: Oidc; publicUrl: string; dataExport: boolean }): void {
   // The gate puts X-Forwarded-For on everything it passes on, so a request with it comes from outside.
   app.addHook('onRequest', async (req) => {
     const path = req.url.split('?')[0]!;
-    if (req.headers['x-forwarded-for'] !== undefined && (path === '/metrics' || path.startsWith('/hooks/') || path.startsWith('/v1/moderation') || path.startsWith('/v1/admin/') || path.startsWith('/internal/'))) throw new HttpProblem(404, 'not_found', 'Page not found');
+    if (req.headers['x-forwarded-for'] !== undefined && (path === '/metrics' || path.startsWith('/v1/moderation') || path.startsWith('/v1/admin/') || path.startsWith('/internal/'))) throw new HttpProblem(404, 'not_found', 'Page not found');
   });
 
   // ---------------------------------------------------------------------------------------------- staff app
@@ -48,20 +47,4 @@ export function registerServices(app: FastifyInstance, d: { rentals: Rentals; oi
       return reply.header('Cache-Control', 'no-store').send(await exportPerson(d.rentals, req.params.sub, d.publicUrl));
     });
   }
-
-  // ---------------------------------------------------------------------------------------------- push from Campus Git
-  const secret = d.pushSecret;
-  if (!secret) return;
-  void app.register(async (hooks) => {
-    // The signature covers the bytes as they came, so nothing may parse them first.
-    hooks.removeAllContentTypeParsers();
-    hooks.addContentTypeParser('*', { parseAs: 'buffer' }, (_req, body, done) => done(null, body));
-    hooks.post('/hooks/campus-git', { bodyLimit: 5 * 1024 * 1024 }, async (req, reply) => {
-      const body = Buffer.isBuffer(req.body) ? req.body : Buffer.alloc(0);
-      if (!signedBy(secret, body, req.headers['x-forgejo-signature'])) throw new HttpProblem(401, 'bad_signature', 'The signature does not match');
-      const out = req.headers['x-forgejo-event'] === 'push' ? await d.rentals.push.receive(body) : { ignored: 'not a push' };
-      req.log.info({ out }, 'message from campus git');
-      return reply.status(202).send(out);
-    });
-  });
 }

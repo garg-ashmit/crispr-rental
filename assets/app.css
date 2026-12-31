@@ -206,7 +206,23 @@ dialog{margin:auto 0 0;width:100vw;max-width:100vw;border-radius:16px 16px 0 0;m
 .vb{display:flex;gap:12px;align-items:center;height:40px}.vb>div{display:flex;gap:4px;align-items:center;cursor:default}.vb span{font-size:9px!important;line-height:12px!important;font-weight:600;color:#5B6363;text-align:center}.vb i{position:relative;display:block;width:5px;height:36px;border-radius:3px;background:#DDE4E6;overflow:hidden}.vb i:before{content:"";position:absolute;left:0;right:0;bottom:0;height:var(--h);min-height:2px;background:var(--b);border-radius:3px}.vb[data-off]{opacity:.45}
 .inf{margin:0;display:grid;grid-template-columns:1fr 1fr;gap:12px 24px;font-size:14px;border-top:1px solid #E3E6E6;border-bottom:1px solid #E3E6E6;padding:16px 0}.inf dt{font-size:12px;color:#5B6363;margin-bottom:2px}.inf dd{margin:0;font-weight:600;overflow-wrap:anywhere}.inf .link{font-size:14px}
 @media (max-width:900px){.rent{grid-template-columns:1fr 1fr auto}.rent>:first-child{grid-column:1/3}.rent .vb{grid-column:3;grid-row:1}.rent .acts{grid-column:1/-1!important}.rent>:nth-child(3){grid-column:2/4}}
+/* update of an app from its repository */
+.load{height:3px;background:#D5E6F1;overflow:hidden}.load i{display:block;width:35%;height:3px;background:#3F8FC4;animation:load 1.4s ease-in-out infinite}@keyframes load{from{transform:translateX(-100%)}to{transform:translateX(290%)}}
+.b{--c:#3F8FC4;--t:#1F5F8B}.dotc.spin:before{width:12px;height:12px;background:none;border:2px solid #C5DCEB;border-top-color:#3F8FC4;animation:spin .9s linear infinite}@keyframes spin{to{transform:rotate(1turn)}}
+.upd{padding:16px;gap:14px}.upd .acts{align-items:center}.upd .fine{margin:0}
+.updr{display:grid;grid-template-columns:minmax(0,1fr) auto auto;gap:4px 14px;align-items:center;padding:7px 14px;border:1px solid #C9CFCF;border-radius:8px}.updr b{display:flex;align-items:center;gap:8px;font-size:14px;line-height:20px;color:#2B2B2B}.updr span{display:block;font-size:12px;line-height:18px;color:#5B6363}.updr .btn.sm{min-height:36px;font-size:13px}
+.updr p{grid-column:1/-1;margin:0;padding:8px 0 4px;border-top:1px solid #E3E6E6;font-size:13px;line-height:20px;color:#4A4A4A}.updr p.bad{color:#8A1F17}
+.inf-b{flex:none;position:relative;width:18px;height:18px;padding:0;border:1px solid #87918F;border-radius:50%;background:none;color:#5B6363;font:700 11px/1 Montserrat,sans-serif;cursor:pointer}.inf-b:after{content:"";position:absolute;inset:-12px}.inf-b[aria-expanded=true]{background:#137A69;border-color:#137A69;color:#fff}
+@media (max-width:719px){.updr{grid-template-columns:minmax(0,1fr) auto;padding:10px 12px}.updr .ut{grid-column:1;grid-row:1}.updr .sw{grid-column:2;grid-row:1}.updr .btn.sm{grid-column:1/-1;margin-top:4px}}
+/* Manage opens and closes like a drawer */
+.fold{display:grid;grid-template-rows:1fr}.fold>.more{min-height:0}.fold.opening,.fold.closing{animation:fold .24s ease-out}.fold.closing{animation:unfold .18s ease-in forwards}.fold{overflow:hidden}.fold.opening>.more,.fold.closing>.more{overflow:hidden}
+@keyframes fold{from{grid-template-rows:0fr;opacity:0}}@keyframes unfold{to{grid-template-rows:0fr;opacity:0}}
+@media (prefers-reduced-motion:reduce){.fold{animation:none!important}.load i{width:100%;animation:none}.dotc.spin:before{animation:none}}
+
 /* what the server-rendered pages need beyond the preview */
+.js .inf-b.nojs-hide{display:flex;align-items:center;justify-content:center}
+.updr form{margin:0;display:flex}.js .updr p.about:not(.on){display:none}
+@media (max-width:719px){.updr form:has(.btn){grid-column:1/-1}.updr form:has(.btn) .btn{width:100%}.updr form:has(.sw){grid-column:2;grid-row:1}}
 .seg label,.seg a{position:relative;display:flex;align-items:center;font:600 14px Montserrat,sans-serif;min-height:44px;padding:0 18px;background:#fff;color:#5B6363;cursor:pointer;text-decoration:none}
 .seg label+label,.seg a+a{border-left:1px solid #C9CFCF}
 .seg label:has(:checked),.seg a.on{background:#EFFAF7;color:#0A4339}

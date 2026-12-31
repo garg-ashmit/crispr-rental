@@ -1,6 +1,6 @@
 import type { TokenSource } from '../oauth.js';
 import {
-  type Backend, BackendError, type Capacity, type BackendExport, type BackendRental, type BackendState, type BuildInfo, type Endpoint, type Game, type Image, type UsageRecord,
+  type Backend, BackendError, type Capacity, type BackendExport, type BackendRental, type BackendState, type BuildInfo, type Endpoint, type Game, type Image, UPDATE_PHASES, type UpdateInfo, type UsageRecord,
 } from './types.js';
 
 const STATES: BackendState[] = ['pending', 'running', 'suspended', 'failed', 'deleted'];
@@ -36,9 +36,23 @@ export function parseEndpoints(v: unknown): Endpoint[] {
   });
 }
 
+const COMMIT = /^[0-9a-f]{7,64}$/;
+export function parseUpdate(raw: unknown): UpdateInfo | undefined {
+  if (!raw || typeof raw !== 'object' || typeof (raw as Json).auto !== 'boolean') return undefined;
+  const u = raw as Json;
+  const commit = (v: unknown) => (typeof v === 'string' && COMMIT.test(v) ? v : null);
+  const at = (v: unknown) => (typeof v === 'string' && !Number.isNaN(Date.parse(v)) ? new Date(v).toISOString() : null);
+  const failed = (u.failed && typeof u.failed === 'object' ? u.failed : {}) as Json;
+  return {
+    auto: u.auto as boolean, phase: UPDATE_PHASES.find((p) => p === u.phase) ?? null, running_commit: commit(u.running_commit), updated_at: at(u.updated_at), checked_at: at(u.checked_at),
+    failed: commit(failed.commit) || text(failed.reason) ? { commit: commit(failed.commit), reason: text(failed.reason, 300) } : null,
+  };
+}
+
 function parseRental(id: string, j: Json): BackendRental {
   if (!STATES.includes(j.state as BackendState)) throw new BackendError(502, 'bad_answer', `unknown state ${text(j.state, 40)}`);
-  return { rental_id: id, state: j.state as BackendState, endpoints: parseEndpoints(j.endpoints), message: text(j.message), ...(text(j.reason, 40) ? { reason: text(j.reason, 40) } : {}) };
+  const update = parseUpdate(j.update);
+  return { ...(update ? { update } : {}), rental_id: id, state: j.state as BackendState, endpoints: parseEndpoints(j.endpoints), message: text(j.message), ...(text(j.reason, 40) ? { reason: text(j.reason, 40) } : {}) };
 }
 
 function parseExport(j: Json): BackendExport {
@@ -153,6 +167,8 @@ export function createHttpBackend(name: string, baseUrl: string, token: TokenSou
       }));
     },
     rebuild: async (r) => { await json('POST', at(r, '/builds')); },
+    setAutoUpdate: async (r, enabled) => { await json('PUT', at(r, '/auto-update'), { enabled }); },
+    setSshKey: async (r, key) => { await json('PUT', at(r, '/ssh-key'), { ssh_public_key: key }); },
     buildLog: async (r, b) => (await request('GET', at(r, `/builds/${encodeURIComponent(b)}/log`))).slice(-MAX_TEXT),
     async games() {
       const j = await json('GET', '/v1/games');

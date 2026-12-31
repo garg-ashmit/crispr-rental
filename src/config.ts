@@ -25,8 +25,6 @@ export interface Config {
   oidc: { issuer: string; clientId: string; clientSecret?: string; scopes: string; audience: string };
   /** Where this SERVER reaches Crispr One. Browsers always use the issuer. */
   identityUrl?: string;
-  /** Push to deploy: the public address of Campus Git and the secret it signs with. Both or neither. */
-  push?: { gitUrl: string; secret: string };
   adminRequireMfa: boolean;
   tokenExemptRoles: string[];
   ledger: {
@@ -51,6 +49,8 @@ export interface Config {
   failedKeepDays: number;
   autoExport: boolean;
   restoreBackends: BackendName[];
+  /** Hosting looks for new commits by itself (spec.auto_update). Off: the form does not promise it. */
+  autoUpdate: boolean;
   meteringIntervalMs: number;
   usageKeepDays: number;
   /** Names the environment part of object keys: <env>/<backend>/<rental_id>/... */
@@ -161,8 +161,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     backends[b] = { mode, url: env[`BACKEND_${key}_URL`] || undefined };
     if (mode === 'http' && !backends[b].url) throw new Error(`BACKEND_${key}_URL is required in http mode`);
   }
-  if (!!env.PUSH_WEBHOOK_SECRET !== !!env.CAMPUS_GIT_URL) throw new Error('PUSH_WEBHOOK_SECRET and CAMPUS_GIT_URL belong together: set both or neither');
-  if (env.PUSH_WEBHOOK_SECRET && env.PUSH_WEBHOOK_SECRET.length < 32) throw new Error('PUSH_WEBHOOK_SECRET must have at least 32 characters');
   const config: Config = {
     production,
     service: 'rental-service',
@@ -180,7 +178,6 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       audience: env.OIDC_AUDIENCE || 'urn:crisper:api',
     },
     identityUrl: env.IDENTITY_URL?.replace(/\/$/, '') || undefined,
-    push: env.PUSH_WEBHOOK_SECRET && env.CAMPUS_GIT_URL ? { gitUrl: env.CAMPUS_GIT_URL.replace(/\/$/, ''), secret: env.PUSH_WEBHOOK_SECRET } : undefined,
     adminRequireMfa: bool(env.ADMIN_REQUIRE_MFA, true),
     tokenExemptRoles: (env.TOKEN_EXEMPT_ROLES ?? 'teacher').split(',').map((s) => s.trim()).filter(Boolean),
     ledger: {
@@ -213,6 +210,7 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     failedKeepDays: num(env.FAILED_KEEP_DAYS, 3),
     autoExport: bool(env.AUTO_EXPORT_BEFORE_DELETE, true),
     restoreBackends: BACKENDS.filter((b) => (env.RESTORE_FROM_COPY ?? (production ? '' : 'hosting,linux-instances')).split(',').map((x) => x.trim()).includes(b)),
+    autoUpdate: bool(env.AUTO_UPDATE_ENABLED, !production),
     meteringIntervalMs: num(env.METERING_INTERVAL_MS, 300_000),
     usageKeepDays: num(env.USAGE_KEEP_DAYS, 90),
     envName,

@@ -23,6 +23,19 @@ export interface Capacity {
   total?: number;
 }
 
+export const UPDATE_PHASES = ['downloading', 'building', 'starting'] as const;
+/** Hosting: how the app follows its repository. */
+export interface UpdateInfo {
+  auto: boolean;
+  /** null: nothing is being updated. */
+  phase: (typeof UPDATE_PHASES)[number] | null;
+  running_commit: string | null;
+  updated_at: string | null;
+  checked_at: string | null;
+  /** Why the newest commit is not online; the version before still runs. commit null: the repository itself is the problem. */
+  failed: { commit: string | null; reason: string } | null;
+}
+
 export interface BackendRental {
   rental_id: string;
   state: BackendState;
@@ -30,6 +43,8 @@ export interface BackendRental {
   reason?: string;
   endpoints: Endpoint[];
   message: string;
+  /** Absent: this platform or this version of it does not follow repositories. */
+  update?: UpdateInfo;
 }
 
 export interface UsageRecord {
@@ -121,6 +136,10 @@ export interface Backend {
   builds(rentalId: string): Promise<BuildInfo[]>;
   /** Builds the newest commit of the same source; the running version stays until it is ready. */
   rebuild(rentalId: string): Promise<void>;
+  /** hosting: look for new commits by itself, or not. */
+  setAutoUpdate(rentalId: string, enabled: boolean): Promise<void>;
+  /** linux-instances: replaces the key of the order; keys the member added by hand stay. */
+  setSshKey(rentalId: string, key: string): Promise<void>;
   buildLog(rentalId: string, buildId: string): Promise<string>;
   /** game-lobbies: what the rental form may offer. */
   games(): Promise<Game[]>;

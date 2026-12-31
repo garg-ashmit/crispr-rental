@@ -86,7 +86,8 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
       <div class="order"><div style="min-width:0"><section class="blk"><h2 class="s">Source</h2><div class="form">
         <div class="seg" role="radiogroup" aria-label="Source"><label><input type="radio" name="src" id="src-git" value="git"${image ? '' : ' checked'}>Git repository</label><label><input type="radio" name="src" id="src-image" value="image"${image ? ' checked' : ''}>Docker image</label></div>
         <div class="form if-git">${field(f, 'git_url', 'Repository address', 'inputmode="url" maxlength="500" placeholder="https://github.com/you/project"', `The repository must be public. An existing Dockerfile is used. Otherwise Node.js, Python, Go, Java, PHP and static websites are detected automatically.${d.templateUrl ? ` <a href="${esc(d.templateUrl)}" rel="noopener">Start from a template</a>` : ''}`)}
-          <div class="pair">${field(f, 'root_dir', 'Application folder (optional)', 'maxlength="200" placeholder="backend"')}${field(f, 'git_ref', 'Branch (optional)', 'maxlength="200" placeholder="main"')}</div></div>
+          <div class="pair">${field(f, 'root_dir', 'Application folder (optional)', 'maxlength="200" placeholder="backend"')}${field(f, 'git_ref', 'Branch (optional)', 'maxlength="200" placeholder="main"')}</div>
+          ${d.rentals.k.s.autoUpdate ? `<div class="panel upd"><div class="swl"><div><b>Update after every merge</b><p>New commits on this branch are deployed automatically. You can change this later in My Rentals.</p></div><input type="checkbox" class="sw" role="switch" name="auto" value="1" aria-label="Update after every merge"${f.csrf && !f.auto ? '' : ' checked'}></div></div>` : ''}</div>
         <div class="form if-image">${field(f, 'docker_image', 'Image address', 'maxlength="250" autocapitalize="none" placeholder="docker.io/name/app:1.0"', 'Public images up to 2 GB that run without administrator rights.')}${field(f, 'port', 'Application port', 'inputmode="numeric" maxlength="5" placeholder="8080"')}</div>
         ${area(f, 'env', 'Environment variables (optional)', 'rows="3" placeholder="API_URL=https://api.example.org"', 'One per line, NAME=value. Values are stored encrypted by the hosting platform and are never displayed again.')}</div></section>
       <section class="blk"><h2 class="s">Address</h2><div class="form">${field(f, 'app', game ? 'Server name' : 'Website name', `required minlength="3" maxlength="32" placeholder="my-project" autocapitalize="none" data-address="${esc(domain)}"`, '3 to 32 characters: lowercase letters, digits and hyphens.')}
@@ -194,8 +195,7 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
   }
 
   app.get('/', (req, reply) => reply.redirect(req.viewer ? '/rentals' : '/hosting', 303));
-  // Addresses of the first version, and the "Host this" button of Campus Git.
-  app.get<{ Querystring: { git_url?: string } }>('/deploy', (req, reply) => reply.redirect(`/hosting?git_url=${encodeURIComponent(String(req.query.git_url ?? '').slice(0, 500))}`, 303));
+  // Addresses of the first version.
   app.get<{ Params: { slug: string } }>('/plans/:slug', async (req, reply) => {
     const p = await d.rentals.plan(req.params.slug).catch(() => undefined);
     return reply.redirect(p?.backend === 'linux-instances' ? `/linux?plan=${encodeURIComponent(p.slug)}` : `/hosting${p?.backend === 'hosting' ? `?plan=${encodeURIComponent(p.slug)}` : ''}`, 303);
