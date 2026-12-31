@@ -89,6 +89,11 @@ export function createStubBackend(name: string, pool: Db, opts: { provisionSecon
       await setState(id, ['suspended'], 'running');
       return view(await load(id));
     },
+    async usageNow(id) {
+      const r = await existing(id);
+      const n = parseInt(id.slice(0, 4), 16);
+      return r.state === 'running' ? { cpu_percent: 5 + (n % 60), memory_percent: 30 + (n % 67) } : { cpu_percent: null, memory_percent: null };
+    },
     async delete(id) {
       await setState(id, ['pending', 'running', 'suspended', 'failed'], 'deleted');
     },

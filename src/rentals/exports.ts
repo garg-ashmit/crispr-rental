@@ -2,6 +2,7 @@ import type { Q } from '../db.js';
 import { BackendError } from '../backends/types.js';
 import { HttpProblem } from '../problem.js';
 import { type S3Settings, presignGet } from '../storage/presign.js';
+import { emitNotice } from './events.js';
 import { type Core, type Rental, DAY_MS, UUID, audit } from './types.js';
 
 /** Backends delete an export after this time. */
@@ -9,7 +10,7 @@ export const EXPORT_DAYS = 7;
 const GIVE_UP_MS = DAY_MS;
 
 export interface RentalExport {
-  id: string; rental_id: string; backend_export_id: string; state: 'running' | 'ready' | 'failed' | 'empty'; message: string;
+  id: string; rental_id: string; backend_export_id: string; state: 'running' | 'ready' | 'failed' | 'empty' | 'deleted'; message: string;
   bucket: string | null; object_key: string | null; bytes: string | null; requested_by: string; finished_at: Date | null; created_at: Date;
 }
 
@@ -27,6 +28,13 @@ export class Exports {
 
   available(x: RentalExport): boolean {
     return x.state === 'ready' && !!x.finished_at && x.finished_at.getTime() + EXPORT_DAYS * DAY_MS > this.k.now().getTime();
+  }
+
+  /** When the member may ask for the next copy; undefined: now. The last copy the platform makes by itself does not count. */
+  async nextAt(rentalId: string, sub: string): Promise<Date | undefined> {
+    const last = (await this.k.pool.query<{ created_at: Date }>(`SELECT created_at FROM rental_exports WHERE rental_id = $1 AND requested_by = $2 AND state <> 'failed' ORDER BY created_at DESC LIMIT 1`, [rentalId, sub])).rows[0];
+    const next = last && new Date(last.created_at.getTime() + DAY_MS);
+    return next && next > this.k.now() ? next : undefined;
   }
 
   /** Asks the backend for an export. The caller holds the rental's row lock. BackendErrors pass through. */
@@ -50,8 +58,8 @@ export class Exports {
 
   /** Follows running exports. */
   async poll(limit = 20): Promise<number> {
-    const { rows } = await this.k.pool.query<RentalExport & { backend: Rental['backend'] }>(
-      `SELECT x.*, r.backend FROM rental_exports x JOIN rentals r ON r.id = x.rental_id WHERE x.state = 'running' AND x.next_check_at <= $1 ORDER BY x.next_check_at LIMIT $2`,
+    const { rows } = await this.k.pool.query<RentalExport & { backend: Rental['backend']; owner_sub: string; rental_state: Rental['state']; plan_slug: string }>(
+      `SELECT x.*, r.backend, r.owner_sub, r.state AS rental_state, (SELECT slug FROM plans p WHERE p.id = r.plan_id) AS plan_slug FROM rental_exports x JOIN rentals r ON r.id = x.rental_id WHERE x.state = 'running' AND x.next_check_at <= $1 ORDER BY x.next_check_at LIMIT $2`,
       [this.k.now(), limit]);
     for (const x of rows) {
       const now = this.k.now();
@@ -65,7 +73,10 @@ export class Exports {
           if (b.bucket !== this.k.s.exportsBucket || !b.key?.startsWith(`${this.k.s.envName}/${x.backend}/${x.rental_id}/`) || b.key.includes('..')) {
             this.k.log.error({ rental_id: x.rental_id, backend: x.backend }, 'export location refused: outside the prefix of this rental');
             await finish('failed', 'The export was stored in an unexpected place. The club was told.');
-          } else await finish('ready', b.message, b);
+          } else {
+            await finish('ready', b.message, b);
+            if (x.requested_by === x.owner_sub) await emitNotice(this.k, this.k.pool, { id: x.rental_id, owner_sub: x.owner_sub, backend: x.backend, plan_slug: x.plan_slug }, x.rental_state, 'copy_ready');
+          }
           continue;
         }
         if (b.state !== 'running') { await finish(b.state, b.message || 'The export failed. Try again.'); continue; }
@@ -89,7 +100,7 @@ export class Exports {
     if (!this.available(x)) throw new HttpProblem(410, 'export_gone', 'This export is not available', `Exports are kept for ${EXPORT_DAYS} days.`);
     if (!this.s3) throw new HttpProblem(503, 'downloads_off', 'Downloads are not set up yet', 'The export exists, but this prototype has no file storage connected.');
     await audit(this.k, this.k.pool, sub, 'export_download', rentalId, { export_id: x.id });
-    const extension = /(\.tar\.gz|\.zip)$/.exec(x.object_key!)?.[1] ?? '';
+    const extension = /(\.tar\.gz|\.tar\.zst|\.zip)$/.exec(x.object_key!)?.[1] ?? '';
     return presignGet(this.s3, x.bucket!, x.object_key!, { filename: `${x.label}-${x.created_at.toISOString().slice(0, 10)}${extension}`, now: this.k.now() });
   }
 }

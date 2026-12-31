@@ -68,6 +68,33 @@ if (field && box) {
   look();
 }
 
+// The two bars next to each service: asked every 15 seconds, and only while somebody looks.
+const meters = $$('[data-usage]');
+const tone = (n) => (n < 70 ? '#3F8FC4' : n < 90 ? '#D99A1C' : '#D9604C');
+async function measure() {
+  if (document.hidden) return;
+  await Promise.all(meters.map(async (m) => {
+    try {
+      const r = await fetch(`/v1/rentals/${m.dataset.usage}/usage`, { headers: { accept: 'application/json' } });
+      if (!r.ok) return;
+      const u = await r.json();
+      const values = [['CPU', u.cpu_percent], ['Memory', u.memory_percent]];
+      m.toggleAttribute('data-off', values.every(([, n]) => n === null));
+      values.forEach(([name, n], i) => {
+        const bar = m.children[i];
+        bar.setAttribute('aria-valuenow', n ?? 0);
+        bar.title = n === null ? `${name}: not measured yet` : `${name} ${n}%`;
+        $('i', bar).style.cssText = n === null ? '' : `--h:${n}%;--b:${tone(n)}`;
+      });
+    } catch { /* the next round asks again */ }
+  }));
+}
+if (meters.length) {
+  measure();
+  setInterval(measure, 15000);
+  document.addEventListener('visibilitychange', measure);
+}
+
 // One press is enough.
 document.addEventListener('submit', (e) => {
   if (e.target.dataset.sent) {

@@ -91,6 +91,14 @@ export interface PutBody {
   owner_sub: string;
   plan: PlanObject;
   spec: Record<string, unknown>;
+  /** A new rental is filled from this copy. */
+  restore_from?: string;
+}
+
+/** Right now, in percent of the plan. null: it does not run, or there is no number yet. */
+export interface LiveUsage {
+  cpu_percent: number | null;
+  memory_percent: number | null;
 }
 
 export interface Backend {
@@ -100,7 +108,9 @@ export interface Backend {
   get(rentalId: string): Promise<BackendRental>;
   suspend(rentalId: string): Promise<void>;
   resume(rentalId: string): Promise<BackendRental>;
-  delete(rentalId: string): Promise<void>;
+  /** permanent: the copies go too. Also for a rental that is deleted already. */
+  delete(rentalId: string, permanent?: boolean): Promise<void>;
+  usageNow(rentalId: string): Promise<LiveUsage>;
   export(rentalId: string): Promise<BackendExport>;
   exportStatus(rentalId: string, exportId: string): Promise<BackendExport>;
   usage(since: Date): Promise<UsageAnswer>;

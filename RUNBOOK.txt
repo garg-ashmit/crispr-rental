@@ -65,6 +65,7 @@ SETTINGS   deploy/.env; every name with its default is in deploy/docker-compose.
                                 Set it only when the platforms make exports too.
   AMQP_DECLARE                  unset                                    true only on a laptop whose broker has no operator; refused outside development
   STATIC_TEMPLATE_URL           https://git.example.org/templates/static-site       link in the form
+  RESTORE_FROM_COPY             unset                                    hosting,linux-instances once both can fill a new rental from a copy (restore_from); until then the page offers only the download
   CREATED_BY, REPO_URL          unset                                    name in the footer; https address of the public repository ("Star the repository")
   RENTALS_PAUSED                false                                    true: no new rentals for anybody, without exceptions (the admin page has the same switch, with a list of people who may rent anyway)
   LEDGER_TOKEN_URL, BACKEND_TOKEN_URL    unset                           only if the token address is not the one Crispr One publishes

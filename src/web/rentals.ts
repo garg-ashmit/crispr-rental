@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { FEATURES } from '../backends/types.js';
 import { HttpProblem } from '../problem.js';
-import { EXPORT_DAYS } from '../rentals/exports.js';
+import { EXPORT_DAYS, type RentalExport } from '../rentals/exports.js';
 import { pausable } from '../rentals/lifecycle.js';
 import type { QueueEntry } from '../rentals/places.js';
 import { KEEP_COPY, type Kind, type Rental, bookable } from '../rentals/service.js';
@@ -69,10 +69,30 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
   const openButton = (r: Rental): string => (r.backend === 'hosting' && running(r) && !siteOpensLater(r) && !r.stop_requested_at
     ? `<a class="btn sm ext" href="${esc(siteUrl(r))}" target="_blank" rel="noopener noreferrer">Open</a>` : '');
 
+  /** CPU and memory in percent of the plan. The script fills them in; paused or without a number they are grey. */
+  const bars = (r: Rental): string => {
+    const on = running(r) && !r.paused_at;
+    return `<div class="vb"${on ? ` data-usage="${esc(r.id)}"` : ''} data-off>${['CPU', 'RAM'].map((n) => `<div role="meter" aria-label="${n}" aria-valuenow="0" aria-valuemin="0" aria-valuemax="100" tabindex="0" title="${on ? `${n}: not measured yet` : `${n}: paused`}"><span aria-hidden="true">${[...n].join('<br>')}</span><i></i></div>`).join('')}</div>`;
+  };
+
+  const downloadDialog = (r: Rental, v: Viewer, copies: RentalExport[], next?: Date): string => {
+    const id = `dl-${r.id}`;
+    const linux = r.kind === 'linux';
+    const making = copies.some((x) => x.state === 'running');
+    const ready = copies.filter((x) => rentals.exports.available(x));
+    const failed = copies[0]?.state === 'failed' || copies[0]?.state === 'empty' ? copies[0] : undefined;
+    return `<button class="btn sm" type="button" popovertarget="${id}">Download data</button><dialog id="${id}" popover aria-labelledby="${id}-t"><div class="dlg">${DIALOG_X(id)}<div class="bd"><div><h2 id="${id}-t">Download data</h2><div class="by">${esc(shortName(r))}, ${KIND_LABEL[r.kind]}</div></div>
+      <p>${linux ? 'The archive contains your home folder, the list of installed packages and the settings you changed.' : 'The archive contains the files stored by your application, a copy of its database and the address of the source code.'}</p>
+      <p>${linux ? 'Folders that can be created again, such as caches and node_modules, are not included.' : 'The source code itself is in your repository. Values of environment variables are not included.'} The maximum size is 2 GB.</p>
+      ${ready.map((x) => `<div class="fl"><span>${day(x.created_at)}, ${time(x.created_at)}<br><span class="by">${esc(bytes(Number(x.bytes ?? 0)))}, available until ${day(new Date(x.finished_at!.getTime() + EXPORT_DAYS * 86_400_000))}</span></span><a class="btn sm pri" href="/rentals/${esc(r.id)}/exports/${esc(x.id)}">Download</a></div>`).join('')}
+      ${failed && !ready.length ? `<div class="note">${esc(failed.message)}</div>` : ''}
+      ${making ? '<div class="state">Creating the archive. You may close this window; the archive appears here when it is ready.</div>' : next ? `<p class="fine">One archive a day is possible. The next one: ${day(next)}, ${time(next)}.</p>` : `<div class="acts">${post(r, v, 'export', '<button class="btn pri" type="submit">Create archive</button>')}</div>`}</div></div></dialog>`;
+  };
+
   const deleteDialog = (r: Rental, v: Viewer): string => {
     const id = `del-${r.id}`;
     return `<button class="btn sm bad" type="button" popovertarget="${id}">Delete</button><dialog id="${id}" popover aria-labelledby="${id}-t"><div class="dlg">${DIALOG_X(id)}<div class="bd"><h2 id="${id}-t">Delete ${esc(shortName(r))}?</h2>
-      <p>The service stops now. Its data is kept for ${plural(rentals.k.s.stoppedKeepDays, 'day')} and then deleted permanently.${r.period === 'week' && r.price_per_period && !r.token_exempt ? ' Tokens for the current week are not returned.' : ''}</p>
+      <p>The service stops now. ${rentals.exports.on ? 'A backup' : 'Its data'} is kept for ${plural(rentals.k.s.stoppedKeepDays, 'day')} and then deleted permanently.${r.period === 'week' && r.price_per_period && !r.token_exempt ? ' Tokens for the current week are not returned.' : ''}</p>
       <div class="acts">${post(r, v, 'stop', '<button class="btn bad" type="submit">Delete</button>')}<button class="btn" type="button" popovertarget="${id}" popovertargetaction="hide">Cancel</button></div></div></div></dialog>`;
   };
 
@@ -98,7 +118,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     const f = FEATURES[r.backend]!;
     const up = running(r) || r.state === 'provisioning';
     const quiet = !r.stop_requested_at && !r.delete_requested;
-    const [push, log] = await Promise.all([rentals.push.get(r.id), r.backend === 'hosting' ? siteLog(r, v) : linuxLog(r)]);
+    const [push, copies, next, log] = await Promise.all([rentals.push.get(r.id), rentals.exports.list(r.id), rentals.exports.nextAt(r.id, r.owner_sub), r.backend === 'hosting' ? siteLog(r, v) : linuxLog(r)]);
     const ssh = r.paused_at ? undefined : endpointsOf(r).find((e) => e.kind === 'ssh');
     const more = bookable(r);
     const buttons = !quiet ? '' : [
@@ -107,6 +127,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
       ssh?.kind === 'ssh' ? `<button class="btn sm nojs-hide" type="button" data-copy="${esc(ssh.command)}" data-said="SSH command copied">Copy SSH command</button>` : '',
       f.source && up && r.spec.git_url ? post(r, v, 'rebuild', '<button class="btn sm" type="submit">Redeploy</button>') : '',
       f.restart && up && !r.paused_at ? post(r, v, 'restart', '<button class="btn sm" type="submit">Restart</button>') : '',
+      rentals.exports.on && r.started_at && r.kind !== 'room' ? downloadDialog(r, v, copies, next) : '',
       deleteDialog(r, v),
     ].join('');
     const url = siteUrl(r);
@@ -124,15 +145,28 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
       <details class="log" open><summary>Logs</summary><div class="term" tabindex="0" role="log" aria-label="Logs">${log || 'Nothing yet.'}</div></details></div>`;
   };
 
-  const ended = (r: Rental, v: Viewer): string => {
+  const restartDialog = (r: Rental, v: Viewer, note: string): string => {
+    const id = `re-${r.id}`;
+    return `<button class="btn sm" type="button" popovertarget="${id}">Restart</button><dialog id="${id}" popover aria-labelledby="${id}-t"><div class="dlg">${DIALOG_X(id)}<div class="bd"><h2 id="${id}-t">Restart ${esc(shortName(r))}?</h2>
+      <p>A new week begins on the plan ${esc(r.plan_name)}, and the files are taken from the backup.${r.kind === 'linux' ? ' Installed programs are not included; their list is in your home folder.' : esc(note)}</p>
+      <div class="acts">${post(r, v, 'restore', `<input type="hidden" name="request_id" value="${randomUUID()}"><button class="btn pri" type="submit">Restart</button>`)}<button class="btn" type="button" popovertarget="${id}" popovertargetaction="hide">Cancel</button></div></div></div></dialog>`;
+  };
+
+  const ended = async (r: Rental, v: Viewer): Promise<string> => {
     const over = r.stopped_at ?? r.deleted_at ?? r.updated_at;
     const failed = r.state === 'failed';
     const wait = r.delete_requested;
-    const again = r.admin_locked || wait ? '' : post(r, v, 'resume', `<button class="btn sm" type="submit">${failed && !r.started_at ? 'Try again' : 'Restart'}</button>`);
+    const copy = r.state === 'deleted';
+    const copies = rentals.exports.on && r.started_at ? await rentals.exports.list(r.id) : [];
+    const making = copies.some((x) => x.state === 'running');
+    const ready = copies.find((x) => rentals.exports.available(x));
+    const note = r.env_names.length ? ` Enter its environment variables again afterwards: ${r.env_names.join(', ')}.` : '';
+    const again = r.admin_locked || wait || making ? '' : copy ? (rentals.restorable(r) ? restartDialog(r, v, note) : '') : post(r, v, 'resume', `<button class="btn sm" type="submit">${failed && !r.started_at ? 'Try again' : 'Restart'}</button>`);
+    const get = ready ? `<a class="btn sm" href="/rentals/${esc(r.id)}/exports/${esc(ready.id)}">Download</a>` : '';
     const id = `gone-${r.id}`;
     return `<div class="item" id="r-${esc(r.id)}"><div class="rent"><div><b>${esc(shortName(r))}</b><span>${kindPlan(r)}</span></div><div><span class="dotc ${failed ? 'r' : 'off'}">${failed ? 'Failed' : 'Ended'}</span><span>${failed ? esc(r.message ?? '') : `${day(over)}${r.stop_reason && r.stop_reason !== 'stopped_by_member' && r.stop_reason !== 'time_used_up' ? `. ${esc(reasonText(r.stop_reason))}` : ''}`}</span></div>
-      <div><span>${r.admin_locked ? 'Stopped by an administrator' : wait ? 'Being deleted' : r.started_at ? 'Files are preserved' : ''}</span><span>${r.delete_after && !wait ? `Deleted on ${day(r.delete_after)}` : ''}</span></div>
-      <div class="acts" style="grid-column:4/6">${again}${r.admin_locked || wait ? '' : `<button class="btn sm bad" type="button" popovertarget="${id}">Delete</button><dialog id="${id}" popover aria-labelledby="${id}-t"><div class="dlg">${DIALOG_X(id)}<div class="bd"><h2 id="${id}-t">Delete permanently?</h2><p>All files of ${esc(shortName(r))} are deleted now. This cannot be undone.${rentals.exports.on ? '' : ` ${KEEP_COPY}`}</p><div class="acts">${post(r, v, 'delete', '<input type="hidden" name="sure" value="yes"><button class="btn bad" type="submit">Delete permanently</button>')}<button class="btn" type="button" popovertarget="${id}" popovertargetaction="hide">Cancel</button></div></div></div></dialog>`}</div></div></div>`;
+      <div><span>${r.admin_locked ? 'Stopped by an administrator' : wait ? 'Being deleted' : making ? 'Creating the backup' : copy ? (ready ? 'Backup available' : 'No stored data') : r.started_at ? 'Files are preserved' : ''}</span><span>${(r.kept_until ?? r.delete_after) && !wait ? `Deleted on ${day(r.kept_until ?? r.delete_after)}` : ''}</span></div>
+      <div class="acts" style="grid-column:4/6">${again}${get}${r.admin_locked || wait ? '' : `<button class="btn sm bad" type="button" popovertarget="${id}">Delete</button><dialog id="${id}" popover aria-labelledby="${id}-t"><div class="dlg">${DIALOG_X(id)}<div class="bd"><h2 id="${id}-t">Delete permanently?</h2><p>${copy ? `The backup of ${esc(shortName(r))} is deleted now.` : `All files of ${esc(shortName(r))} are deleted now.`} This cannot be undone.${rentals.exports.on ? '' : ` ${KEEP_COPY}`}</p><div class="acts">${post(r, v, 'delete', '<input type="hidden" name="sure" value="yes"><button class="btn bad" type="submit">Delete permanently</button>')}<button class="btn" type="button" popovertarget="${id}" popovertargetaction="hide">Cancel</button></div></div></div></dialog>`}</div></div></div>`;
   };
 
   app.get<{ Querystring: { open?: string } }>('/rentals', async (req, reply) => {
@@ -141,12 +175,12 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     const [all, history, queue] = await Promise.all([rentals.mine(v.sub), rentals.history(v.sub), rentals.places.entry(v.sub)]);
     const waiting = await Promise.all(queue.map((e) => queued(e, v)));
     const live = all.filter((r) => rentals.isLive(r)).reverse();
-    const past = all.filter((r) => r.state === 'stopped' || r.state === 'failed');
-    const gone = history.filter((r) => r.state === 'deleted');
+    const past = await Promise.all(all.filter((r) => !rentals.isLive(r)).map((r) => ended(r, v)));
+    const gone = history.filter((r) => r.state === 'deleted' && !all.some((x) => x.id === r.id));
     const open = live.find((r) => r.id === req.query.open);
     const rows = await Promise.all(live.map(async (r) => {
       const o = r === open;
-      return `<div class="item" id="r-${esc(r.id)}"><div class="rent"><div><b>${esc(shortName(r))}</b><span>${kindPlan(r)}</span></div><div>${doing(r)}</div><div>${term(r, await rentals.hours.left(rentals.k.pool, r))}</div><div></div>
+      return `<div class="item" id="r-${esc(r.id)}"><div class="rent"><div><b>${esc(shortName(r))}</b><span>${kindPlan(r)}</span></div><div>${doing(r)}</div><div>${term(r, await rentals.hours.left(rentals.k.pool, r))}</div>${bars(r)}
         <div class="acts">${openButton(r)}${pauseButton(r, v)}<a class="btn sm${rentals.renewable(r) ? ' pri' : ''}" href="/rentals${o ? '' : `?open=${esc(r.id)}`}#r-${esc(r.id)}" aria-expanded="${o}">${o ? 'Close' : rentals.renewable(r) ? 'Renew' : 'Manage'}</a></div></div>${o ? await manage(r, v) : ''}</div>`;
     }));
     const keep = plural(rentals.k.s.stoppedKeepDays, 'day');
@@ -156,7 +190,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
       <div class="head"><div><h1 class="t">My Rentals</h1><p class="lead">Your active services, recent services and their usage.</p></div><div class="state">${live.length} of ${rentals.k.s.limits.maxActivePerUser} in use</div></div>
       ${notice(req)}${stubBanner()}
       <section class="blk"><h2 class="s">Active</h2><div class="list">${rows.join('') + waiting.join('') || '<div class="empty"><p>You have no active rentals.</p><a class="btn pri" href="/hosting">Deploy a website</a></div>'}</div></section>
-      <section class="blk"><h2 class="s">Ended in the last ${keep}</h2><p class="subl">Data is kept for ${keep} after the term. Restart a service to continue where you stopped, or delete it now.</p><div class="list">${past.map((r) => ended(r, v)).join('') || `<div class="empty"><p>Nothing here. Ended services appear for ${keep}.</p></div>`}</div></section>
+      <section class="blk"><h2 class="s">Ended in the last ${keep}</h2><p class="subl">${rentals.exports.on ? 'Backups are' : 'Data is'} kept for ${keep} after the term. Restart a service to continue where you stopped, or delete it now.</p><div class="list">${past.join('') || `<div class="empty"><p>Nothing here. Ended services appear for ${keep}.</p></div>`}</div></section>
       <details class="dd"><summary>Show history</summary><div>${gone.length ? `<table class="hist"><tr><th>Name</th><th>Service</th><th class="h">Period</th><th>Spent</th></tr>${gone.map((r) => `<tr><td><b>${esc(r.backend === 'hosting' ? r.label.split('.')[0] : r.label)}</b></td><td>${kindPlan(r)}</td><td class="h">${shortDay(r.started_at)} to ${shortDay(r.stopped_at ?? r.deleted_at)}</td><td>${r.spent ? plural(Math.round(r.spent), 'token') : 'Free'}</td></tr>`).join('')}</table>` : '<p style="margin:0">No earlier services.</p>'}</div></details>`,
     });
   });
@@ -192,6 +226,11 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     });
   act('stop', 'stopped', (v, id) => d.rentals.stop(user(v), id));
   act('resume', 'resumed', (v, id, b) => d.rentals.resume(user(v), id, b.periods));
+  app.post<P>('/rentals/:id/restore', async (req, reply) => {
+    const v = checkCsrf(req);
+    const id = await rentals.restartFromCopy(user(v), req.params.id, String(body(req).request_id ?? ''));
+    return reply.redirect(`/rentals?open=${id}&notice=restored#r-${id}`, 303);
+  });
   act('renew', 'renewed', (v, id, b) => rentals.renew(user(v), id, String(b.request_id ?? '')));
   act('pause', 'paused', (v, id) => rentals.pause(user(v), id));
   app.post<P>('/rentals/:id/unpause', async (req, reply) => {
@@ -238,5 +277,6 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
   });
   app.get('/v1/plans', async () => ({ items: (await d.rentals.plans()).map(({ id: _id, active: _a, sort_order: _s, ...p }) => p) }));
   app.get('/v1/rentals', async (req) => ({ items: (await d.rentals.mine(requireViewer(req).sub)).map(view) }));
+  app.get<P>('/v1/rentals/:id/usage', async (req, reply) => reply.header('Cache-Control', 'no-store').send(await rentals.usageNow(requireViewer(req), req.params.id)));
   app.get<P>('/v1/rentals/:id', async (req) => view(await d.rentals.owned(requireViewer(req), req.params.id)));
 }

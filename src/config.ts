@@ -50,6 +50,7 @@ export interface Config {
   stoppedKeepDays: number;
   failedKeepDays: number;
   autoExport: boolean;
+  restoreBackends: BackendName[];
   meteringIntervalMs: number;
   usageKeepDays: number;
   /** Names the environment part of object keys: <env>/<backend>/<rental_id>/... */
@@ -196,12 +197,13 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
       cpuMillicores: num(env.MAX_CPU_MILLICORES_PER_USER, 4000), memoryMib: num(env.MAX_MEMORY_MIB_PER_USER, 4096),
       storageGib: num(env.MAX_STORAGE_GIB_PER_USER, 40), reportsPerHour: num(env.MAX_ABUSE_REPORTS_PER_HOUR, 5),
     },
-    provisionTimeoutSeconds: num(env.PROVISION_TIMEOUT_SECONDS, 900),
+    provisionTimeoutSeconds: num(env.PROVISION_TIMEOUT_SECONDS, 1800),
     rentalsPaused: bool(env.RENTALS_PAUSED, false),
     graceFraction: num(env.GRACE_FRACTION, 0.25),
     stoppedKeepDays: num(env.STOPPED_KEEP_DAYS, 7),
     failedKeepDays: num(env.FAILED_KEEP_DAYS, 3),
     autoExport: bool(env.AUTO_EXPORT_BEFORE_DELETE, true),
+    restoreBackends: BACKENDS.filter((b) => (env.RESTORE_FROM_COPY ?? (production ? '' : 'hosting,linux-instances')).split(',').map((x) => x.trim()).includes(b)),
     meteringIntervalMs: num(env.METERING_INTERVAL_MS, 300_000),
     usageKeepDays: num(env.USAGE_KEEP_DAYS, 90),
     envName,

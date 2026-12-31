@@ -30,6 +30,11 @@ export class Places {
   private asked = new Map<BackendName, { at: number; answer: Capacity | undefined }>();
   constructor(private k: Core) {}
 
+  /** Without a number nobody can count along, so only one person a minute gets a place: by then the platform knows about it. */
+  async mayOfferAgain(c: Q, backend: BackendName): Promise<boolean> {
+    return !(await c.query(`SELECT 1 FROM queue_entries WHERE backend = $1 AND offered_at > $2 LIMIT 1`, [backend, new Date(this.k.now().getTime() - 60_000)])).rowCount;
+  }
+
   /** Everybody who takes or gives a place of one service does it one after the other. */
   lock(c: pg.PoolClient, backend: BackendName): Promise<unknown> {
     return c.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 0))', [`rental-places:${backend}`]);
@@ -60,10 +65,12 @@ export class Places {
               (SELECT count(*)::int FROM queue_entries WHERE backend = $1 AND state = 'offered' AND owner_sub IS DISTINCT FROM $3) AS offered,
               (SELECT count(*)::int FROM queue_entries WHERE backend = $1 AND state = 'waiting') AS waiting
          FROM service_places s WHERE s.backend = $1`, [backend, LIVE_STATES, except ?? null])).rows[0] ?? { places: null, paid_only: 0, mine: 0, offered: 0, waiting: 0 };
-    const totals = [row.places, says?.total].filter((n): n is number => typeof n === 'number');
+    // Only the Linux platform counts places. Hosting tells megabytes of memory, which cannot be compared with our numbers: there its word "full" decides.
+    const counts = backend === 'linux-instances';
+    const totals = [row.places, counts ? says?.total : undefined].filter((n): n is number => typeof n === 'number');
     const total = totals.length ? Math.min(...totals) : undefined;
     // The platform's number can be a few seconds old, ours does not know what others run there: the higher one is safe.
-    const used = Math.max(row.mine, says?.used ?? 0) + row.offered;
+    const used = Math.max(row.mine, counts ? says?.used ?? 0 : 0) + row.offered;
     const full = says?.state === 'full' || (total !== undefined && used >= total);
     return { state: full ? 'full' : says?.state === 'busy' ? 'busy' : 'normal', used: total === undefined ? used : Math.min(used, total), total, paidOnly: row.paid_only, waiting: row.waiting };
   }

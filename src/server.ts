@@ -61,7 +61,7 @@ const rentals = new Rentals({
   settings: {
     tokenExemptRoles: config.tokenExemptRoles, limits: config.limits, expiringFraction: config.expiringFraction, graceFraction: config.graceFraction,
     provisionTimeoutSeconds: config.provisionTimeoutSeconds, rentalsPaused: config.rentalsPaused, stoppedKeepDays: config.stoppedKeepDays,
-    failedKeepDays: config.failedKeepDays, autoExport: config.autoExport, usageKeepDays: config.usageKeepDays, envName: config.envName, appsDomain: config.appsDomain,
+    failedKeepDays: config.failedKeepDays, autoExport: config.autoExport, restoreBackends: config.restoreBackends, usageKeepDays: config.usageKeepDays, envName: config.envName, appsDomain: config.appsDomain,
     weekTz: config.weekTz, exportsBucket: config.s3?.exportsBucket ?? 'exports', pushFrom: config.push?.gitUrl,
   },
 });
@@ -83,6 +83,7 @@ const loops = [
     while ((await rentals.lifecycle.tick()) > 0) { /* drain what is due */ }
     await rentals.billing.settleDue();
     await rentals.exports.poll();
+    await rentals.lifecycle.purge();
     await rentals.push.pass();
     await rentals.advanceQueue();
   }, config.lifecycleIntervalMs, failed('lifecycle pass')),

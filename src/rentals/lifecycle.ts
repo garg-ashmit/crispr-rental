@@ -3,10 +3,10 @@ import { type BackendRental, BackendError } from '../backends/types.js';
 import { tx } from '../db.js';
 import { LedgerError } from '../ledger/client.js';
 import type { Billing } from './billing.js';
-import { emitDeletionReminder, emitNotice, setState } from './events.js';
+import { emitDeletionReminder, emitLifecycle, emitNotice, setState } from './events.js';
 import type { Hours } from './hours.js';
 import { deployedSpec } from './push.js';
-import type { Exports } from './exports.js';
+import { EXPORT_DAYS, type Exports } from './exports.js';
 import { type BillingPeriod, type Core, type Rental, DAY_MS, LIVE_STATES, NEVER, audit, lockRental, periodSeconds, updateRental } from './types.js';
 
 const POLL_MS = 60_000;
@@ -90,7 +90,7 @@ export class Lifecycle {
       if (r.pending_op === 'resume') b = await backend.resume(r.id);
       else {
         const spec = await deployedSpec(c, r);
-        b = await backend.put(r.id, { owner_sub: r.owner_sub, plan: r.resources, spec: env ? { ...spec, env } : spec });
+        b = await backend.put(r.id, { owner_sub: r.owner_sub, plan: r.resources, spec: env ? { ...spec, env } : spec, ...(r.restore_from ? { restore_from: r.restore_from } : {}) });
         // A PUT keeps a suspended rental suspended (a retry after a failure).
         if (b.state === 'suspended') b = await backend.resume(r.id);
       }
@@ -291,11 +291,13 @@ export class Lifecycle {
       const quiet = await this.suspendQuietly(r);
       return updateRental(this.k, c, r.id, quiet ? { backend_state: 'suspended', next_check_at: this.k.now() } : { next_check_at: this.later(RETRY_MS) });
     }
+    if (r.state === 'stopped' && r.period === 'week' && !r.delete_requested && !r.admin_locked && (await this.keepAsCopy(c, r))) return;
     const due = r.delete_requested || (!r.admin_locked && r.delete_after && this.k.now() >= r.delete_after);
     if (!due) return this.remind(c, r);
     if (!r.delete_requested && (await this.lastExport(c, r))) return;
     try {
-      await this.k.backends[r.backend].delete(r.id);
+      // "Delete permanently" and a closed account take the copies along.
+      await this.k.backends[r.backend].delete(r.id, r.delete_requested);
     } catch (e) {
       if (!isGone(e)) {
         this.k.log.warn({ rental_id: r.id, err: (e as Error).message }, 'backend delete failed, will retry');
@@ -305,7 +307,66 @@ export class Lifecycle {
     await setState(this.k, c, r, 'deleted', r.stop_reason === 'account_closed' ? 'account_closed' : r.delete_requested ? 'delete_requested' : 'kept_long_enough', {
       deleted_at: this.k.now(), backend_state: 'deleted', endpoints: null, claim_name: null, spec: {}, env_names: [], message: 'Deleted.', next_check_at: NEVER, delete_after: null,
     });
+    if (r.delete_requested) await c.query(`UPDATE rental_exports SET state = 'deleted', updated_at = $2 WHERE rental_id = $1`, [r.id, this.k.now()]);
     await audit(this.k, c, r.delete_requested ? r.owner_sub : 'system', 'delete', r.id);
+  }
+
+  /**
+   * After a week has ended: one last copy, then the platform's place is free and the copy stays for 7 days. true: done, or waiting for the copy.
+   * false: there is no copy (exports are off, or it failed). Then the data itself stays on the platform for these days.
+   */
+  private async keepAsCopy(c: pg.PoolClient, r: Rental): Promise<boolean> {
+    if (!this.k.s.autoExport || !this.exports.on || !r.started_at) return false;
+    let last = (await this.exports.list(r.id)).find((x) => x.requested_by === 'system' && x.created_at >= r.stopped_at!);
+    if (!last) {
+      try {
+        last = await this.exports.start(c, r, 'system');
+      } catch (e) {
+        if (refused(e)) return false;
+        // A silent platform: try again, but not for longer than the data stays anyway.
+        if (r.delete_after && this.k.now() >= r.delete_after) return false;
+        await updateRental(this.k, c, r.id, { next_check_at: this.later(RETRY_MS) });
+        return true;
+      }
+    }
+    if (last.state === 'running') {
+      await updateRental(this.k, c, r.id, { message: 'Creating the backup.', next_check_at: this.later(10_000) });
+      return true;
+    }
+    if (last.state !== 'ready' && last.state !== 'empty') {
+      if (r.message !== last.message && last.message) await updateRental(this.k, c, r.id, { message: `No backup: ${last.message}` });
+      return false;
+    }
+    await this.k.backends[r.backend].delete(r.id);
+    const until = new Date((last.finished_at ?? this.k.now()).getTime() + EXPORT_DAYS * DAY_MS);
+    // No event: for the member nothing is gone yet. It is sent when the copy is.
+    await updateRental(this.k, c, r.id, {
+      state: 'deleted', deleted_at: this.k.now(), backend_state: 'deleted', endpoints: null, message: last.state === 'ready' ? 'The backup is available.' : 'There was no stored data to back up.', kept_until: until, delete_after: until, next_check_at: NEVER,
+    });
+    await audit(this.k, c, 'system', 'kept_as_copy', r.id, { until: until.toISOString(), empty: last.state === 'empty' });
+    return true;
+  }
+
+  /** The end of the last copies: their 7 days are over, or the member does not want them any more. */
+  async purge(limit = 20): Promise<number> {
+    const { rows } = await this.k.pool.query<{ id: string }>(`SELECT id FROM rentals WHERE state = 'deleted' AND (purge_copy OR kept_until <= $1) LIMIT $2`, [this.k.now(), limit]);
+    let n = 0;
+    for (const { id } of rows) {
+      try {
+        n += await tx(this.k.lockPool, async (c) => {
+          const r = await lockRental(c, id, true);
+          if (!r || r.state !== 'deleted' || !(r.purge_copy || r.kept_until)) return 0;
+          if (r.purge_copy) await this.k.backends[r.backend].delete(id, true).catch((e: unknown) => { if (!isGone(e)) throw e; });
+          await updateRental(this.k, c, id, { kept_until: null, purge_copy: false, delete_after: null, spec: {}, env_names: [], claim_name: null, message: 'Deleted.' });
+          await c.query(`UPDATE rental_exports SET state = 'deleted', updated_at = $2 WHERE rental_id = $1`, [id, this.k.now()]);
+          if (r.stop_reason !== 'account_closed') await emitLifecycle(this.k, c, r, 'deleted', r.purge_copy ? 'delete_requested' : 'kept_long_enough');
+          return 1;
+        });
+      } catch (e) {
+        this.k.log.warn({ rental_id: id, err: (e as Error).message }, 'copies not deleted yet, will retry');
+      }
+    }
+    return n;
   }
 
   /** Tells the member 3 days and 1 day before. After an outage only the most urgent reminder is sent. */

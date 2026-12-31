@@ -44,6 +44,7 @@ export interface Rental {
   stop_requested_at: Date | null; stop_request: StopRequest | null; admin_locked: boolean; env_names: string[]; claim_name: string | null;
   deletion_notices: number; backend_failed_at: Date | null; delete_requested_at: Date | null;
   kind: Kind; weekly_hours: number | null;
+  kept_until: Date | null; purge_copy: boolean; restore_from: string | null; restored_rental: string | null;
   paused_at: Date | null; pause_reason: 'member' | 'hours' | 'idle' | null; running_since: Date | null; hours_week: Date | null; hours_notices: number;
   // the terms agreed when renting
   period: Period; units_per_period: number; price_per_period: number; ledger_reason: string; max_periods: number; resources: PlanObject;
@@ -73,6 +74,8 @@ export interface Settings {
   stoppedKeepDays: number;
   failedKeepDays: number;
   autoExport: boolean;
+  /** Platforms that can fill a new rental from a copy. Elsewhere a copy can only be downloaded. */
+  restoreBackends: string[];
   usageKeepDays: number;
   envName: string;
   exportsBucket: string;

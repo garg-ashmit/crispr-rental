@@ -5,7 +5,8 @@ const suite = url ? describe : describe.skip;
 
 suite('plans by the week', () => {
   const w = new World();
-  beforeEach(() => w.reset(10));
+  // Without storage for copies: the data itself stays on the platform for the 7 days. With storage: copies.int.test.ts
+  beforeEach(async () => { await w.reset(10); w.build({}, false); });
   afterAll(() => w.close());
 
   it('charges the whole week when it starts, and nothing before', async () => {

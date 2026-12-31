@@ -36,7 +36,7 @@ export class World {
   settings: Settings = {
     tokenExemptRoles: ['teacher'], limits: { maxActivePerUser: 3, maxCreatesPerHour: 10, cpuMillicores: 4000, memoryMib: 4096, storageGib: 40, reportsPerHour: 5 },
     expiringFraction: 0.25, graceFraction: 0.25, provisionTimeoutSeconds: 900, rentalsPaused: false, stoppedKeepDays: 7, failedKeepDays: 3, autoExport: true,
-    usageKeepDays: 90, envName: 'dev', exportsBucket: 'exports', weekTz: 'Asia/Kolkata', appsDomain: 'apps.example.org',
+    usageKeepDays: 90, envName: 'dev', exportsBucket: 'exports', weekTz: 'Asia/Kolkata', restoreBackends: ['hosting', 'linux-instances'], appsDomain: 'apps.example.org',
   };
 
   async reset(startBalance = 10): Promise<void> {
@@ -77,6 +77,7 @@ export class World {
       if (meter) await this.rentals.metering.pass();
       await this.drain();
       await this.rentals.exports.poll();
+      await this.rentals.lifecycle.purge();
     }
   }
 

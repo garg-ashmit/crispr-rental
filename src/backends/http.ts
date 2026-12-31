@@ -122,7 +122,12 @@ export function createHttpBackend(name: string, baseUrl: string, token: TokenSou
     get: async (r) => parseRental(r, await json('GET', at(r))),
     suspend: async (r) => { await json('POST', at(r, '/suspend')); },
     resume: async (r) => parseRental(r, await json('POST', at(r, '/resume'))),
-    delete: async (r) => { await json('DELETE', at(r)); },
+    delete: async (r, permanent) => { await json('DELETE', at(r, permanent ? '?permanent=true' : '')); },
+    usageNow: async (r) => {
+      const j = await json('GET', at(r, '/usage'));
+      const n = (v: unknown) => (typeof v === 'number' && Number.isFinite(v) ? Math.max(0, Math.min(100, Math.round(v))) : null);
+      return { cpu_percent: n(j.cpu_percent), memory_percent: n(j.memory_percent) };
+    },
     export: async (r) => parseExport(await json('POST', at(r, '/export'))),
     exportStatus: async (r, id) => parseExport(await json('GET', at(r, `/exports/${encodeURIComponent(id)}`))),
     async usage(since) {

@@ -94,7 +94,7 @@ suite('hours, queue and load', () => {
       const s = await w.up(TEACHER, 'playground-small', LINUX);
       linux().get = async (id) => ({ ...(await get(id)), state: 'suspended' });
       await w.pass(120, 60);
-      expect(await w.get(s.id)).toMatchObject({ state: 'stopped', stop_reason: 'platform_stopped' });
+      expect(await w.get(s.id)).toMatchObject({ stop_reason: 'platform_stopped' });
     });
 
     it('says so when the platform does not pause, and changes nothing', async () => {

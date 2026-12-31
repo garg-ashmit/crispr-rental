@@ -1,6 +1,6 @@
 import { Counter, Gauge, type Registry } from 'prom-client';
 import type pg from 'pg';
-import { type Backend, BackendError, type BuildInfo, FEATURES, type Game, type Image } from '../backends/types.js';
+import { type Backend, BackendError, type BuildInfo, FEATURES, type Game, type Image, type LiveUsage } from '../backends/types.js';
 import { BACKENDS, type BackendName } from '../config.js';
 import { type Db, tx } from '../db.js';
 import { type Ledger, LedgerError } from '../ledger/client.js';
@@ -186,14 +186,14 @@ export class Rentals {
   /** The member's rentals. Deleted ones stay visible as long as their last export can be downloaded. */
   async mine(sub: string): Promise<Rental[]> {
     return (await this.k.pool.query<Rental>(
-      `${RENTAL_SELECT} WHERE r.owner_sub = $1 AND (r.state <> 'deleted' OR r.deleted_at > $2)
+      `${RENTAL_SELECT} WHERE r.owner_sub = $1 AND (r.state <> 'deleted' OR (r.kept_until > $2 AND NOT r.purge_copy AND NOT EXISTS (SELECT 1 FROM rentals n WHERE n.restored_rental = r.id AND n.state <> 'deleted')) OR (r.period <> 'week' AND r.deleted_at > $2::timestamptz - interval '7 days'))
         ORDER BY (r.state = 'deleted'), (r.state IN ('stopped', 'failed')), r.created_at DESC LIMIT 100`,
-      [sub, new Date(this.k.now().getTime() - 7 * 86_400_000)])).rows;
+      [sub, this.k.now()])).rows;
   }
 
   /** What ended longer ago, for the history. */
   async history(sub: string, limit = 100): Promise<(Rental & { spent: number })[]> {
-    const { rows } = await this.k.pool.query<Rental>(`${RENTAL_SELECT} WHERE r.owner_sub = $1 AND r.started_at IS NOT NULL AND r.state IN ('stopped', 'failed', 'deleted') ORDER BY r.created_at DESC LIMIT $2`, [sub, limit]);
+    const { rows } = await this.k.pool.query<Rental>(`${RENTAL_SELECT} WHERE r.owner_sub = $1 AND r.started_at IS NOT NULL AND r.kept_until IS NULL AND r.state IN ('stopped', 'failed', 'deleted') ORDER BY r.created_at DESC LIMIT $2`, [sub, limit]);
     const units = new Map((await this.k.pool.query<{ rental_id: string; n: number }>(
       `SELECT rental_id, sum(quantity)::float8 AS n FROM billing_periods WHERE rental_id = ANY($1) AND state IN ('closing', 'settled') GROUP BY 1`, [rows.map((r) => r.id)])).rows.map((x) => [x.rental_id, x.n]));
     return rows.map((r) => ({ ...r, spent: r.units_per_period ? ((units.get(r.id) ?? 0) * r.price_per_period) / r.units_per_period : 0 }));
@@ -223,6 +223,21 @@ export class Rentals {
       `SELECT count(*) AS n, sum(seconds_running)::float8 AS s, sum((record->>'cpu_seconds')::float8) AS cpu, sum((record->>'egress_bytes')::float8) AS out
          FROM usage_records WHERE rental_id = $1`, [rentalId])).rows[0]!;
     return Number(u.n) ? { seconds: u.s, cpuSeconds: u.cpu ?? 0, egressBytes: u.out ?? 0 } : undefined;
+  }
+
+  private live = new Map<string, { at: number; answer: Promise<LiveUsage> }>();
+  /** For the two bars. Several open pages share one question; no answer means no number. */
+  async usageNow(u: Pick<User, 'sub'>, id: string): Promise<LiveUsage> {
+    const r = await this.owned(u, id);
+    const none: LiveUsage = { cpu_percent: null, memory_percent: null };
+    if ((r.state !== 'active' && r.state !== 'expiring') || r.paused_at) return none;
+    const now = Date.now();
+    const had = this.live.get(id);
+    if (had && now - had.at < 10_000) return had.answer;
+    if (this.live.size > 2000) this.live.clear();
+    const answer = this.k.backends[r.backend].usageNow(id).catch(() => none);
+    this.live.set(id, { at: now, answer });
+    return answer;
   }
 
   async counts(): Promise<Record<string, number>> {
@@ -280,6 +295,62 @@ export class Rentals {
     return n;
   }
 
+  /** Holds the tokens and writes the rental down. The caller has checked everything, in the same transaction. */
+  private async insert(c: pg.PoolClient, u: User, plan: Plan, o: { id: string; kind: Kind; spec: Record<string, unknown>; label: string; claim?: string; periods: number; hasEnv?: boolean; from?: { rental: string; exportId: string | null } }): Promise<void> {
+    const { id, kind, spec, label, claim, periods, hasEnv } = o;
+    const who = { id, owner_sub: u.sub, ledger_reason: plan.ledger_reason, units_per_period: plan.units_per_period, token_exempt: this.isExempt(u), period: plan.period, plan_name: plan.period === 'week' ? `${{ website: 'Hosting', game: 'Game server', linux: 'Linux', room: 'Game room' }[kind]}, ${plan.name}` : plan.name };
+    const h = await this.billing.hold(who, 1).catch((e: unknown) => { throw e instanceof LedgerError ? ledgerProblem(e) : e; });
+    try {
+      const t = this.k.now();
+      await c.query(
+        `INSERT INTO rentals (id, owner_sub, owner_email, plan_id, backend, label, spec, state, token_exempt, claim_name, period, units_per_period, price_per_period,
+                              ledger_reason, max_periods, resources, periods_planned, provision_started_at, next_check_at, created_at, updated_at, kind, weekly_hours, restore_from, restored_rental)
+         VALUES ($1,$2,$3,$4,$5,$6,$7,'requested',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$17,$17,$19,$20,$21,$22)`,
+        [id, u.sub, u.email ?? null, plan.id, plan.backend, label, spec, h.free, claim ?? null, plan.period, plan.units_per_period, plan.display_tokens_per_period,
+          plan.ledger_reason, plan.max_periods, plan.resources, periods, t,
+          // With variables the PUT below must come first: only it can pass them on.
+          new Date(t.getTime() + (hasEnv ? 20_000 : 0)), kind, plan.weekly_hours, o.from?.exportId ?? null, o.from?.rental ?? null]);
+      await this.billing.store(c, id, h);
+      await emitLifecycle(this.k, c, { id, owner_sub: u.sub, backend: plan.backend, plan_slug: plan.slug }, 'requested', 'member_rented');
+      await audit(this.k, c, u.sub, 'rent', id, { plan: plan.slug, kind, periods, exempt: h.free, ...(o.from ? { from: o.from.rental } : {}) });
+    } catch (e) {
+      await this.billing.abandon(who, h);
+      if ((e as { code?: string }).code === '23505') throw new HttpProblem(409, 'name_taken', 'This name is taken', 'Choose another name.');
+      throw e;
+    }
+  }
+
+  /** Whether "Restart" can keep its promise: a new rental, filled from the copy (or empty, when there was nothing to copy). */
+  restorable(r: Rental): boolean {
+    return r.state === 'deleted' && !!r.kept_until && r.kept_until > this.k.now() && !r.purge_copy && this.k.s.restoreBackends.includes(r.backend) && typeof (r.spec.app ?? r.spec.image) === 'string';
+  }
+
+  /** The same service again, as a new rental on the same plan at today's price. The copy stays until its 7 days are over. */
+  async restartFromCopy(u: User, id: string, requestId: string): Promise<string> {
+    if (!UUID.test(requestId)) throw new HttpProblem(400, 'invalid_request', 'Please reload the page and try again');
+    const had = await this.get(requestId);
+    if (had?.owner_sub === u.sub) return had.id;
+    const old = await this.owned(u, id);
+    if (!this.restorable(old)) throw new HttpProblem(409, 'not_restorable', 'This service cannot be restarted', 'Its backup is no longer available.');
+    const plan = await this.plan(old.plan_slug);
+    const free = plan.display_tokens_per_period === 0;
+    await tx(this.k.lockPool, async (c) => {
+      await this.memberLock(c, u.sub);
+      const r = (await lockRental(c, id))!;
+      if (!this.restorable(r) || (await c.query(`SELECT 1 FROM rentals WHERE restored_rental = $1 AND state <> 'deleted'`, [id])).rowCount) throw new HttpProblem(409, 'not_restorable', 'This service was restarted already');
+      const copy = (await this.exports.list(id)).find((x) => this.exports.available(x));
+      await this.mayStart(c, u.sub, { backend: r.backend, resources: plan.resources, fresh: true, free });
+      await this.takePlace(c, u.sub, r.backend, free, free && plan.weekly_hours ? { freeHours: plan.weekly_hours } : {});
+      const claim = r.backend === 'hosting' ? String(r.spec.app) : undefined;
+      if (claim) {
+        await updateRental(this.k, c, id, { claim_name: null });
+        if ((await c.query('SELECT 1 FROM rentals WHERE claim_name = $1', [claim])).rowCount) throw new HttpProblem(409, 'name_taken', 'The name was taken in the meantime', 'Download the backup and deploy it under another name.');
+      }
+      await this.insert(c, u, plan, { id: requestId, kind: r.kind, spec: r.spec, label: r.label, claim, periods: 1, from: { rental: id, exportId: copy?.backend_export_id ?? null } });
+    });
+    return requestId;
+  }
+
   /** `requestId` comes from the form and becomes the rental id, so a double submit cannot rent twice. */
   async rent(u: User, planSlug: string, input: Record<string, unknown>, requestId: string): Promise<{ rental: Rental; envLost: boolean }> {
     if (!UUID.test(requestId)) throw new HttpProblem(400, 'invalid_request', 'Please reload the page and try again');
@@ -304,26 +375,7 @@ export class Rentals {
       await this.mayStart(c, u.sub, { backend: plan.backend, resources: plan.resources, fresh: true, free });
       await this.takePlace(c, u.sub, plan.backend, free, free && plan.weekly_hours ? { freeHours: plan.weekly_hours } : {});
       if (claim && (await c.query('SELECT 1 FROM rentals WHERE claim_name = $1', [claim])).rowCount) throw new HttpProblem(409, 'name_taken', 'This name is taken', 'Choose another name.');
-      const who = { id, owner_sub: u.sub, ledger_reason: plan.ledger_reason, units_per_period: plan.units_per_period, token_exempt: this.isExempt(u), period: plan.period, plan_name: plan.period === 'week' ? `${{ website: 'Hosting', game: 'Game server', linux: 'Linux', room: 'Game room' }[kind]}, ${plan.name}` : plan.name };
-      const h = await this.billing.hold(who, 1).catch((e: unknown) => { throw e instanceof LedgerError ? ledgerProblem(e) : e; });
-      try {
-        const t = this.k.now();
-        await c.query(
-          `INSERT INTO rentals (id, owner_sub, owner_email, plan_id, backend, label, spec, state, token_exempt, claim_name, period, units_per_period, price_per_period,
-                                ledger_reason, max_periods, resources, periods_planned, provision_started_at, next_check_at, created_at, updated_at, kind, weekly_hours)
-           VALUES ($1,$2,$3,$4,$5,$6,$7,'requested',$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$17,$17,$19,$20)`,
-          [id, u.sub, u.email ?? null, plan.id, plan.backend, label, spec, h.free, claim ?? null, plan.period, plan.units_per_period, plan.display_tokens_per_period,
-            plan.ledger_reason, plan.max_periods, plan.resources, periods, t,
-            // With variables the PUT below must come first: only it can pass them on.
-            new Date(t.getTime() + (Object.keys(env).length ? 20_000 : 0)), kind, plan.weekly_hours]);
-        await this.billing.store(c, id, h);
-        await emitLifecycle(this.k, c, { id, owner_sub: u.sub, backend: plan.backend, plan_slug: plan.slug }, 'requested', 'member_rented');
-        await audit(this.k, c, u.sub, 'rent', id, { plan: plan.slug, kind, periods, exempt: h.free });
-      } catch (e) {
-        await this.billing.abandon(who, h);
-        if ((e as { code?: string }).code === '23505') throw new HttpProblem(409, 'name_taken', 'This name is taken', 'Choose another name.');
-        throw e;
-      }
+      await this.insert(c, u, plan, { id, kind, spec, label, claim, periods, hasEnv: Object.keys(env).length > 0 });
     });
 
     let envLost = false;
@@ -341,6 +393,9 @@ export class Rentals {
 
   /** Start again: a stopped rental with its data, or another try after a failure. */
   async resume(u: User, id: string, periodsIn: unknown): Promise<void> {
+    const now = await this.owned(u, id);
+    if (now.state === 'deleted') throw new HttpProblem(409, 'not_stopped', 'This rental cannot be started');
+    if ((await this.exports.list(id))[0]?.state === 'running') throw new HttpProblem(409, 'copy_running', 'The backup is being created', 'Please try again in a few minutes.');
     await tx(this.k.lockPool, async (c) => {
       await this.memberLock(c, u.sub);
       const r = await lockRental(c, id);
@@ -464,6 +519,7 @@ export class Rentals {
         const paused = (await c.query<{ allowed_subs: string[] }>('SELECT allowed_subs FROM controls WHERE paused AND scope = ANY($1)', [['*', backend]])).rows;
         if (this.k.s.rentalsPaused) return n;
         const load = await this.places.load(backend, c);
+        if (load.total === undefined && !(await this.places.mayOfferAgain(c, backend))) return n;
         for (const e of open.filter((x) => x.state === 'waiting')) {
           if (paused.some((p) => !p.allowed_subs.includes(e.owner_sub))) continue;
           const room = this.places.room(load, e.free, true);
@@ -558,6 +614,11 @@ export class Rentals {
     await tx(this.k.lockPool, async (c) => {
       const r = await lockRental(c, id);
       if (!r || r.owner_sub !== u.sub) throw noRental();
+      if (r.state === 'deleted' && r.kept_until) {
+        await updateRental(this.k, c, id, { purge_copy: true, message: 'Being deleted.' });
+        await audit(this.k, c, u.sub, 'delete_requested', id, { copies: true });
+        return;
+      }
       if (r.state === 'deleted' || r.delete_requested) return;
       if (r.admin_locked || r.stop_request?.lock) throw new HttpProblem(403, 'locked', 'Stopped by an administrator', 'Please contact the club.');
       const stop: Partial<Rental> = LIVE_STATES.includes(r.state) && !r.stop_requested_at
@@ -567,6 +628,7 @@ export class Rentals {
     });
     await this.lifecycle.step(id); // stop
     await this.lifecycle.step(id); // delete
+    await this.lifecycle.purge();
   }
 
   // ------------------------------------------------------------------------------------------------------------------ owner tools
@@ -669,6 +731,7 @@ export class Rentals {
       const r = (await lockRental(c, id))!;
       if (r.state === 'deleted' || r.delete_requested) throw new HttpProblem(409, 'deleted', 'This rental was deleted');
       if (!r.started_at) throw new HttpProblem(409, 'nothing_to_export', 'Nothing to export', 'This rental never ran, so it has no data.');
+      if (r.period === 'week' && (await this.exports.nextAt(id, u.sub))) throw new HttpProblem(429, 'once_a_day', 'One archive a day', 'An archive of this service was created in the last 24 hours. Use that one, or try again tomorrow.');
       await this.ask(() => this.exports.start(c, r, u.sub));
     });
   }
@@ -683,6 +746,7 @@ export class Rentals {
       [sub, this.k.now(), LIVE_STATES, JSON.stringify({ by: 'system', actor: 'system', reason: 'account_closed', lock: false } satisfies StopRequest)]);
     await this.k.pool.query('UPDATE rentals SET owner_email = NULL WHERE owner_sub = $1 AND owner_email IS NOT NULL', [sub]);
     await this.k.pool.query('UPDATE abuse_reports SET reporter_sub = NULL, updated_at = $2 WHERE reporter_sub = $1', [sub, this.k.now()]);
+    await this.k.pool.query(`UPDATE rentals SET purge_copy = true, stop_reason = 'account_closed' WHERE owner_sub = $1 AND state = 'deleted' AND kept_until IS NOT NULL`, [sub]);
     await this.k.pool.query('DELETE FROM queue_entries WHERE owner_sub = $1', [sub]);
     await this.k.pool.query('DELETE FROM running_hours WHERE owner_sub = $1', [sub]);
     await this.k.pool.query('DELETE FROM sessions WHERE sub = $1', [sub]);
