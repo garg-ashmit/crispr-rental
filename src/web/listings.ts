@@ -59,7 +59,7 @@ export function listingViews(d: PageDeps) {
     return all.length ? `<div class="lst">${all.join('')}</div>` : `<p class="subl" style="margin:0">${kind === 'game' ? 'No games are listed yet.' : 'No websites are listed yet.'} Yours can be the first.</p>`;
   };
 
-  const STATE: Record<ListingVersion['state'], [string, string]> = { draft: ['y', 'Files are being scanned'], review: ['y', 'In review'], published: ['g', 'Published'], refused: ['r', 'Refused'], replaced: ['off', ''] };
+  const STATE: Record<ListingVersion['state'], [string, string]> = { draft: ['y', 'Files are being scanned'], review: ['y', 'Files are being scanned'], published: ['g', 'Published'], refused: ['r', 'Not listed'], replaced: ['off', ''] };
   /** The member's own services of this kind: what is listed, and what could be. */
   const mine = async (kind: 'website' | 'game', v: Viewer | undefined): Promise<string> => {
     if (!v) return '';
@@ -86,8 +86,8 @@ export function listingViews(d: PageDeps) {
       ${game && rentals.listings.files ? `<label class="field">Game files (optional)${had?.files.length ? ', replaces the present ones' : ''}<input type="file" name="l_files" multiple accept=".zip"><small>Up to 4 ZIP archives, 200 MB in total. Files are scanned for viruses before publication.</small></label>` : ''}</div>
       ${v ? `<div class="addr">Author: <b data-maker>${esc(await rentals.listings.maker(v.sub))}</b><br>Taken from your Crispr One profile.</div>` : ''}
       <div class="acts"><button type="button" class="btn sm nojs-hide" data-preview="${kind}">Preview listing</button></div>
-      <p class="fine">All entries are shown in the listing. A moderator reviews each listing before it is published.</p>
-      ${dialog('lpv', '<span data-p="title"></span>', '<span data-p="maker"></span>', '<img data-p="poster" alt="" hidden>', `<div class="warnb">Preview of your listing. It is published after review.</div><p data-p="desc" style="white-space:pre-line"></p><dl class="inf" data-p="rows"></dl><div data-p="howbox" hidden><h3>How to run</h3><p data-p="how" style="white-space:pre-line"></p></div>`)}`;
+      <p class="fine">All entries are shown in the listing. The listing is visible at once; game files are scanned for viruses first.</p>
+      ${dialog('lpv', '<span data-p="title"></span>', '<span data-p="maker"></span>', '<img data-p="poster" alt="" hidden>', `<div class="warnb">Preview of your listing. This is how others will see it.</div><p data-p="desc" style="white-space:pre-line"></p><dl class="inf" data-p="rows"></dl><div data-p="howbox" hidden><h3>How to run</h3><p data-p="how" style="white-space:pre-line"></p></div>`)}`;
   };
 
   const section = async (kind: 'website' | 'game', f: Form, v: Viewer | undefined): Promise<string> => {
@@ -126,10 +126,10 @@ export function registerListings(app: FastifyInstance, d: PageDeps): void {
     return send(reply.status(p?.status ?? 200), {
       title: 'Listing', viewer: v, active: r.kind === 'game' ? 'games' : 'hosting', body: `<div class="head"><div>${back(page, r.kind === 'game' ? 'Game Lobbies' : 'Hosting')}<h1 class="t">Listing of ${esc(r.label.split('.')[0])}</h1><p class="lead">${esc(siteUrl(r))}</p></div><div class="state ${tone}">${text}</div></div>
       ${notice(req)}${p ? `<div class="err" role="alert"><b>${esc(p.title)}.</b> ${esc(p.detail ?? '')} Files must be selected again.</div>` : ''}
-      ${last?.state === 'refused' ? `<div class="err"><b>Refused.</b> ${esc(last.reason)}</div>` : ''}${last && last.state !== 'published' && older.some((x) => x.state === 'published') ? '<div class="note">The published entry stays visible until the new version is approved.</div>' : ''}
+      ${last?.state === 'refused' ? `<div class="err"><b>Not listed.</b> ${esc(last.reason)}</div>` : ''}${last && last.state !== 'published' && older.some((x) => x.state === 'published') ? '<div class="note">The present entry stays visible until the new files are scanned.</div>' : ''}
       <form class="form" method="post" action="/listings/${esc(id)}" enctype="multipart/form-data" style="max-width:820px">${csrf(v)}${await view.fields(r.kind, form, v, last)}
         ${last?.files.length ? `<div><b style="font-size:14px">Present files</b>${last.files.map((x) => `<div class="fl"><span>${esc(x.name)}<br><span class="by">${esc(bytes(x.bytes))}, ${{ waiting: 'waiting for the scan', ok: 'scanned for viruses', infected: 'refused by the virus scan' }[x.state]}</span></span></div>`).join('')}<div class="checks"><label><input type="checkbox" name="l_dropfiles" value="1">Remove these files</label></div></div>` : ''}
-        <div class="acts"><button class="btn pri" type="submit">Send for review</button></div></form>
+        <div class="acts"><button class="btn pri" type="submit">Publish</button></div></form>
       ${last ? `<form method="post" action="/listings/${esc(id)}/remove">${csrf(v)}<button class="btn sm bad" type="submit">Remove the listing</button></form>` : ''}`,
     });
   };
@@ -159,29 +159,17 @@ export function registerListings(app: FastifyInstance, d: PageDeps): void {
     return reply.redirect(`${r.kind === 'game' ? '/games' : '/hosting'}?notice=listing_removed`, 303);
   });
 
-  // ------------------------------------------------------------------------------------------------------------------ review
+  // ------------------------------------------------------------------------------------------------------------------ moderators
+  /** The list of everything stands in the moderator portal; this address stays for people who type it. */
   const requireStaff = (req: FastifyRequest): Viewer => {
     const v = requireViewer(req);
     if (!v.roles.includes('moderator') && !v.roles.includes('admin')) throw new HttpProblem(403, 'forbidden', 'For moderators only');
     if (!isStaff(v)) throw new HttpProblem(403, 'second_factor_required', 'Second factor required', 'Sign in again with your second factor.');
     return v;
   };
-  app.get('/moderate', async (req, reply) => {
-    if (!req.viewer) return reply.redirect('/login?return_to=/moderate', 303);
-    const v = requireStaff(req);
-    const list = await rentals.listings.waitingFor(v.sub);
-    return send(reply, {
-      title: 'Listings to review', viewer: v, body: `<div class="head"><div><h1 class="t">Listings to review</h1><p class="lead">Open the website or game before you decide. Every decision is recorded, and the author sees the reason for a refusal.</p></div></div>${notice(req)}
-      ${list.map((x) => `<section class="panel" id="v-${esc(x.id)}"><div class="order"><div class="stack dlg"><div><h2>${esc(x.title)}</h2><div class="by">${esc(x.maker)}, ${x.kind === 'game' ? 'game' : 'website'}</div></div>${view.details(x, { review: true })}</div>
-        <div class="stack"><div class="shot">${view.picture(x)}</div><form method="post" action="/moderate/${esc(x.id)}/approve">${csrf(v)}<button class="btn pri" type="submit" style="width:100%">Publish</button></form>
-        <form method="post" action="/moderate/${esc(x.id)}/refuse" class="stack">${csrf(v)}<label class="field">Reason for a refusal<textarea name="reason" rows="2" required minlength="5" maxlength="300"></textarea></label><button class="btn bad" type="submit">Refuse</button></form></div></div></section>`).join('') || '<div class="list"><div class="empty"><p>Nothing is waiting.</p></div></div>'}`,
-    });
+  app.post<P>('/moderate/:id/take-down', async (req, reply) => {
+    const v = (checkCsrf(req), requireStaff(req));
+    await rentals.listings.takeDown(v.sub, req.params.id, (req.body as Form | undefined)?.reason);
+    return reply.redirect('/hosting?notice=decided', 303);
   });
-  for (const [path, fn] of [['approve', (s: string, id: string) => rentals.listings.decide(s, id, true, '')], ['refuse', (s: string, id: string, r: unknown) => rentals.listings.decide(s, id, false, r)], ['take-down', (s: string, id: string, r: unknown) => rentals.listings.takeDown(s, id, r)]] as const) {
-    app.post<P>(`/moderate/:id/${path}`, async (req, reply) => {
-      const v = (checkCsrf(req), requireStaff(req));
-      await fn(v.sub, req.params.id, (req.body as Form | undefined)?.reason);
-      return reply.redirect('/moderate?notice=decided', 303);
-    });
-  }
 }

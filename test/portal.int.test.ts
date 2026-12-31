@@ -98,14 +98,15 @@ suite('for other apps, documentation and the game server', () => {
       expect((await w.pool.query(`SELECT action FROM audit_log WHERE action IN ('places_edit', 'limits_edit')`)).rowCount).toBe(3);
     });
 
-    it('lets moderators decide about listings from the portal', async () => {
+    it('lets moderators see all listings in the portal and take one down', async () => {
       const r = await w.up(STUDENT, 'host-small', SITE('listed'));
       const v = await w.rentals.listings.save(STUDENT.sub, r, { title: 'T1', description: 'Some description', category: '', players: '', systems: '', how_to_run: '', source_url: '' }, { poster: Buffer.from('x') });
       const mod = await token({ roles: ['moderator'], acr: MFA }, undefined, OTHER.sub);
       expect((await call('GET', '/v1/moderation/listings', mod)).json().items).toEqual([expect.objectContaining({ id: v, type: 'listing', title: 'T1', address: 'https://listed.apps.example.org' })]);
-      expect((await call('POST', `/v1/moderation/listings/${v}`, mod, { decision: 'maybe' })).statusCode).toBe(400);
-      expect((await call('POST', `/v1/moderation/listings/${v}`, mod, { decision: 'approve' })).json()).toEqual({ id: v, state: 'published' });
-      expect((await call('POST', `/v1/moderation/listings/${v}`, await token({ roles: ['student'], acr: MFA }), { decision: 'refuse' })).statusCode).toBe(403);
+      expect((await call('POST', `/v1/moderation/listings/${v}`, mod, { decision: 'approve' })).statusCode).toBe(400);
+      expect((await call('POST', `/v1/moderation/listings/${v}`, await token({ roles: ['student'], acr: MFA }), { decision: 'take_down', reason: 'Not nice at all' })).statusCode).toBe(403);
+      expect((await call('POST', `/v1/moderation/listings/${v}`, mod, { decision: 'take_down', reason: 'Not nice at all' })).json()).toEqual({ id: v, state: 'refused' });
+      expect((await call('GET', '/v1/moderation/listings', mod)).json().items).toEqual([]);
     });
   });
 

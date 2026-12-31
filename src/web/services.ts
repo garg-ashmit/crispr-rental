@@ -32,11 +32,10 @@ export function registerServices(app: FastifyInstance, d: { rentals: Rentals; oi
     if (!admin && !p.roles.includes('moderator')) throw new HttpProblem(403, 'forbidden', 'For moderators and admins only');
     if (!p.mfa) throw new HttpProblem(403, 'second_factor_required', 'Second factor required');
     if (!allowed(p.sub)) throw new HttpProblem(429, 'rate_limited', 'Too many requests');
-    const l = await d.rentals.listings.waitingSummary(p.sub);
-    const listings = { kind: 'listings', label: 'Listings waiting', waiting: l.waiting, oldest_at: l.oldest?.toISOString() ?? null, path: '/moderate' };
-    if (!admin) return { app: 'rental-service', items: [listings] }; // the rest is decided by admins
+    // Listings need no decision. What waits here is only for admins.
+    if (!admin) return { app: 'rental-service', items: [{ kind: 'listings', label: 'Listings waiting', waiting: 0, oldest_at: null, path: '/hosting' }] };
     const s = await d.rentals.admin.problemSummary();
-    return { app: 'rental-service', items: [{ kind: 'problems', label: 'Rentals with a problem', waiting: s.waiting, oldest_at: s.oldest?.toISOString() ?? null, path: '/admin?problems=1' }, listings] };
+    return { app: 'rental-service', items: [{ kind: 'problems', label: 'Rentals with a problem', waiting: s.waiting, oldest_at: s.oldest?.toISOString() ?? null, path: '/admin?problems=1' }] };
   });
 
   // ---------------------------------------------------------------------------------------------- "Download my data" of Crispr One

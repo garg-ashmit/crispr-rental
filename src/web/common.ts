@@ -38,7 +38,7 @@ const NOTICES: Record<string, string> = {
   env_lost: 'Your rental was requested, but the platform did not answer in time to take your variables. Set them again below once it is running.',
   resumed: 'The service is starting. This page updates by itself.',
   stopped: 'Deleted. A backup is kept for 7 days under "Ended in the last 7 days".',
-  listing_sent: 'Sent. A moderator reviews the entry before it is published.',
+  listing_sent: 'Saved. The entry is visible as soon as its files are scanned.',
   listing_removed: 'The listing was removed. The service continues to run.',
   listing_failed: 'Your service was ordered, but the listing could not be saved. Open Edit under "Your listings" and try again.',
   decided: 'Done. The decision was recorded.',

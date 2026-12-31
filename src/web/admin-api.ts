@@ -90,19 +90,19 @@ export function registerAdminApi(app: FastifyInstance, d: { rentals: Rentals; oi
   app.patch('/v1/admin/limits', async (req) => { const p = await staff(req, true); await rentals.admin.patchLimits(user(p), bodyOf(req)); return settings(); });
 
   app.get('/v1/moderation/listings', async (req) => {
-    const p = await staff(req, false);
+    await staff(req, false);
     return {
-      items: (await rentals.listings.waitingFor(p.sub)).map((v) => ({
+      items: (await rentals.listings.listed()).map((v) => ({
         id: v.id, type: 'listing', kind: v.kind, title: v.title, maker: v.maker, description: v.description, category: v.category, players: v.players, systems: v.systems, how_to_run: v.how_to_run, source_url: v.source_url,
-        address: `https://${v.label}`, files: v.files.map((f) => ({ name: f.name, bytes: f.bytes })), created_at: v.created_at, path: `/moderate#v-${v.id}`,
+        address: `https://${v.label}`, files: v.files.map((f) => ({ name: f.name, bytes: f.bytes })), created_at: v.decided_at ?? v.created_at, path: v.kind === 'game' ? '/games' : '/hosting',
       })),
     };
   });
   app.post<{ Params: { id: string } }>('/v1/moderation/listings/:id', async (req) => {
     const p = await staff(req, false);
     const b = bodyOf(req);
-    if (b.decision !== 'approve' && b.decision !== 'refuse') throw new HttpProblem(400, 'invalid_request', 'decision must be approve or refuse');
-    await rentals.listings.decide(p.sub, req.params.id, b.decision === 'approve', b.reason);
-    return { id: req.params.id, state: b.decision === 'approve' ? 'published' : 'refused' };
+    if (b.decision !== 'take_down') throw new HttpProblem(400, 'invalid_request', 'decision must be take_down');
+    await rentals.listings.takeDown(p.sub, req.params.id, b.reason);
+    return { id: req.params.id, state: 'refused' };
   });
 }

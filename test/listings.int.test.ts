@@ -110,23 +110,18 @@ suite('listings', () => {
   const start = async () => { await w.drain(); w.jump(6); await w.drain(); };
   const id = async (rental: string) => (await w.rentals.listings.forRental(rental))[0]!.id;
 
-  it('goes from the order through scan and review to the page, with everything shown and escaped', async () => {
+  it('goes from the order through the scan straight to the page, with everything shown and escaped', async () => {
     const s = await signIn(STUDENT);
     const f = order();
     const res = await s.send('/games', { ...f, ...words }, [[poster[0], poster[1], png], ['l_files', 'chaser win.zip', ZIP('w')], ['l_files', '../../etc/linux.zip', ZIP('l')]]);
     expect(res.headers.location).toContain('notice=rented');
     await start();
-    const mod = await signIn(MOD, 'mod', true);
-    expect((await mod.get('/moderate')).body).toContain('Nothing is waiting'); // not before the scan
-    expect((await s.get('/games')).body).toContain('Files are being scanned');
+    const waits = await id(f.request_id);
+    expect((await s.get('/games')).body).toContain('Files are being scanned'); // not before the scan
+    expect((await s.get('/games')).body).not.toContain(`popovertarget="l-${waits}"`);
+    expect((await (await signIn(OTHER, 'other')).get(`/listings/${waits}/poster`)).statusCode).toBe(404);
     await w.rentals.listings.work();
     const v = await id(f.request_id);
-    const page = (await mod.get('/moderate')).body;
-    for (const t of ['Star &lt;Chaser&gt;', 'nova (nova Realname)', 'chaser win.zip', 'linux.zip', '2 to 16', 'Extract and start.', 'https://chaser.apps.example.org']) expect(page).toContain(t);
-    expect(page).not.toContain('..');
-    expect((await s.get('/games')).body).not.toContain(`popovertarget="l-${v}"`);
-    expect((await (await signIn(OTHER, 'other')).get(`/listings/${v}/poster`)).statusCode).toBe(404); // not published yet
-    expect((await mod.post(`/moderate/${v}/approve`)).statusCode).toBe(303);
     const open = await app.inject({ url: '/games', headers: { accept: 'text/html' } });
     expect(open.body).toMatch(/Star &lt;Chaser&gt;[^]*nova \(nova Realname\)[^]*scanned for viruses[^]*\(test\) Harbour Hunt[^]*https:\/\/games\.example\.test\/games\/harbour-hunt/);
     expect((await app.inject(`/listings/${v}/poster`)).headers['content-type']).toBe('image/webp');
@@ -171,44 +166,29 @@ suite('listings', () => {
     const f = order({ app: 'site' });
     await s.send('/hosting', { ...f, ...words, l_cat: 'Tool' }, [[poster[0], 'p.png', png]]);
     await start();
-    await w.rentals.listings.decide(MOD.sub, await id(f.request_id), true, '');
     return { s, rental: f.request_id };
   };
 
-  it('keeps the old entry while a change is reviewed, and after a refusal', async () => {
+  it('shows a change at once, keeps the picture, and a moderator can take an entry down', async () => {
     const { s, rental } = await published();
     expect((await s.send(`/listings/${rental}`, { ...words, l_title: 'Second' })).headers.location).toBe('/hosting?notice=listing_sent'); // keeps the picture
     const titles = async () => (await w.rentals.listings.published('website')).map((x) => x.title);
-    expect(await titles()).toEqual(['Star <Chaser>']);
-    const mod = await signIn(MOD, 'mod', true);
-    const v = await id(rental);
-    expect((await mod.post(`/moderate/${v}/refuse`)).statusCode).toBe(400);
-    await mod.post(`/moderate/${v}/refuse`, { reason: 'The title says nothing.' });
-    expect(await titles()).toEqual(['Star <Chaser>']);
-    expect((await s.get(`/listings/${rental}`)).body).toContain('The title says nothing.');
-    await s.send(`/listings/${rental}`, { ...words, l_title: 'Third' });
-    expect((await mod.post(`/moderate/${v}/approve`)).statusCode).toBe(409); // that one is gone
-    await mod.post(`/moderate/${await id(rental)}/approve`);
-    expect(await titles()).toEqual(['Third']);
-    await mod.post(`/moderate/${await id(rental)}/take-down`, { reason: 'Somebody complained.' });
+    expect(await titles()).toEqual(['Second']);
+    const v = await id(rental), mod = await signIn(MOD, 'mod', true);
+    for (const who of [s, await signIn(OTHER, 'o', true), await signIn(MOD, 'm', false)]) expect((await who.post(`/moderate/${v}/take-down`, { reason: 'Somebody complained.' })).statusCode).toBe(403);
+    expect((await mod.post(`/moderate/${v}/take-down`)).statusCode).toBe(400);
+    await mod.post(`/moderate/${v}/take-down`, { reason: 'Somebody complained.' });
     expect(await titles()).toEqual([]);
+    expect((await s.get(`/listings/${rental}`)).body).toContain('Somebody complained.');
+    for (const who of [await signIn(OTHER, 'o', true), mod]) { expect((await who.get(`/listings/${rental}`)).statusCode).toBe(404); expect((await who.send(`/listings/${rental}`, words)).statusCode).toBe(404); }
   });
 
-  it('lets nobody decide about their own entry, nor without role or second factor', async () => {
-    const both = { ...STUDENT, roles: ['student', 'moderator'] };
-    const s = await signIn(both, 'nova', true);
-    const f = order({ app: 'mine' });
-    await s.send('/hosting', { ...f, ...words }, [[poster[0], 'p.png', png]]);
-    const v = await id(f.request_id);
-    expect((await s.get('/moderate')).body).toContain('Nothing is waiting');
-    expect((await s.post(`/moderate/${v}/approve`)).statusCode).toBe(403);
-    for (const who of [await signIn(OTHER, 'o', true), await signIn(MOD, 'm', false)]) {
-      expect((await who.get('/moderate')).statusCode).toBe(403);
-      expect((await who.post(`/moderate/${v}/approve`)).statusCode).toBe(403);
-      expect((await who.get(`/listings/${f.request_id}`)).statusCode).toBe(404);
-      expect((await who.send(`/listings/${f.request_id}`, words)).statusCode).toBe(404);
-    }
-    expect((await (await signIn(ADMIN, 'a', true)).post(`/moderate/${v}/approve`)).statusCode).toBe(303);
+  it('keeps the present entry while new files are scanned, and publishes what waited for a moderator in an older version', async () => {
+    const s = await signIn(STUDENT), f = order(); await s.send('/games', { ...f, ...words }, [[poster[0], 'p.png', png]]); await start();
+    const titles = async () => (await w.rentals.listings.published('game')).map((x) => x.title);
+    await s.send(`/listings/${f.request_id}`, { ...words, l_title: 'With files' }, [['l_files', 'a.zip', ZIP('a')]]); expect(await titles()).toEqual(['Star <Chaser>']);
+    await w.rentals.listings.work(); expect(await titles()).toEqual(['With files']);
+    await w.pool.query(`UPDATE listing_versions SET state = 'review' WHERE id = $1`, [await id(f.request_id)]); expect(await titles()).toEqual([]); await w.rentals.listings.work(); expect(await titles()).toEqual(['With files']);
   });
 
   it('never shows an infected file to anybody, and waits while the scanner is away', async () => {
@@ -224,7 +204,7 @@ suite('listings', () => {
     expect(v).toMatchObject({ state: 'refused', reason: expect.stringContaining('virus scan') });
     expect((await s.get(`/listings/files/${v!.files[0]!.id}`)).statusCode).toBe(404);
     expect(store.objects.size).toBe(0);
-    expect(await w.rentals.listings.waitingFor(MOD.sub)).toEqual([]);
+    expect(await w.rentals.listings.listed()).toEqual([]);
     verdict = 'too_large';
     await s.send(`/listings/${f.request_id}`, words, [['l_files', 'big.zip', ZIP('b')]]);
     await w.rentals.listings.work();
@@ -236,14 +216,11 @@ suite('listings', () => {
     const f = order();
     await s.send('/games', { ...f, ...words }, [[poster[0], 'p.png', png], ['l_files', 'a.zip', ZIP('a')]]);
     await w.rentals.listings.work();
-    await w.rentals.listings.decide(MOD.sub, await id(f.request_id), true, '');
     await s.send(`/listings/${f.request_id}`, { ...words, l_title: 'New words' });
-    expect((await w.rentals.listings.forRental(f.request_id))[0]).toMatchObject({ state: 'review', files: [{ name: 'a.zip', state: 'ok' }] });
-    await w.rentals.listings.decide(MOD.sub, await id(f.request_id), true, '');
+    expect((await w.rentals.listings.forRental(f.request_id))[0]).toMatchObject({ state: 'published', files: [{ name: 'a.zip', state: 'ok' }] });
     await w.rentals.listings.work();
     expect(store.objects.size).toBe(1);
     await s.send(`/listings/${f.request_id}`, { ...words, l_dropfiles: '1' });
-    await w.rentals.listings.decide(MOD.sub, await id(f.request_id), true, '');
     await w.rentals.listings.work();
     expect(store.objects.size).toBe(0);
   });

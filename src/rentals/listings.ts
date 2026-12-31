@@ -172,7 +172,7 @@ export class Listings {
     if (n >= PER_DAY) throw new HttpProblem(429, 'rate_limited', 'Too many changes', `A listing can be changed ${PER_DAY} times a day.`);
   }
 
-  /** A new version. Without a new picture or new files it keeps the ones it had. The published version stays until this one is approved. */
+  /** A new version. Without a new picture or new files it keeps the ones it had. The published version stays until the files of this one are scanned. */
   async save(sub: string, r: Rental, input: ListingInput, o: { poster?: Buffer; files?: Stored[]; dropFiles?: boolean }): Promise<string> {
     if (r.kind !== 'website' && r.kind !== 'game') throw new HttpProblem(404, 'not_offered', 'Not offered for this kind of rental');
     await this.mayWrite(sub);
@@ -192,11 +192,21 @@ export class Listings {
       await this.drop(c, before.filter((x) => x.state !== 'published').map((x) => x.id), all.map((f) => f.object_key));
       await c.query(
         `INSERT INTO listing_versions (id, listing_id, title, description, category, players, systems, how_to_run, source_url, poster, state, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$12)`,
-        [id, l.id, input.title, input.description, input.category, input.players, input.systems, input.how_to_run, input.source_url, poster, all.some((f) => f.state === 'waiting') ? 'draft' : 'review', now]);
+        [id, l.id, input.title, input.description, input.category, input.players, input.systems, input.how_to_run, input.source_url, poster, 'draft', now]);
       for (const f of all) await c.query('INSERT INTO listing_files (version_id, name, bytes, object_key, state, created_at, updated_at) VALUES ($1,$2,$3,$4,$5,$6,$6)', [id, f.name, f.bytes, f.object_key, f.state, now]);
       await audit(this.k, c, sub, 'listing_sent', r.id, { version: id, files: all.length });
+      if (!all.some((f) => f.state === 'waiting')) await this.publish(c, id);
       return id;
     });
+  }
+
+  /** Everything is listed without asking anybody (owner, 2026-12-31): at once, or as soon as all its files passed the virus scan. A moderator can take it down. */
+  private async publish(c: Q, id: string): Promise<void> {
+    const v = (await c.query<{ listing_id: string }>(`SELECT listing_id FROM listing_versions WHERE id = $1 AND state IN ('draft', 'review') FOR UPDATE`, [id])).rows[0];
+    if (!v) return;
+    await this.drop(c, (await c.query<{ id: string }>(`SELECT id FROM listing_versions WHERE listing_id = $1 AND state = 'published'`, [v.listing_id])).rows.map((x) => x.id),
+      (await c.query<{ object_key: string }>('SELECT object_key FROM listing_files WHERE version_id = $1', [id])).rows.map((x) => x.object_key));
+    await c.query(`UPDATE listing_versions SET state = 'published', reason = '', decided_by = NULL, decided_at = $2, updated_at = $2 WHERE id = $1`, [id, this.k.now()]);
   }
 
   /** Deletes versions; objects no other version uses go to the trash. */
@@ -229,9 +239,9 @@ export class Listings {
   }
 
   // ------------------------------------------------------------------------------------------------------------------ in the background
-  /** Scans what waits, and empties the trash. A version goes to the moderators when all its files are clean. */
+  /** Scans what waits, and empties the trash. A version is published when all its files are clean. */
   async work(limit = 5): Promise<number> {
-    if (!this.store) return 0;
+    if (!this.store) { await this.publishReady(); return 0; }
     let n = 0;
     if (this.scanner) {
       const { rows } = await this.k.pool.query<{ object_key: string }>(`SELECT DISTINCT object_key FROM (SELECT object_key FROM listing_files WHERE state = 'waiting' ORDER BY created_at LIMIT $1) x`, [limit]);
@@ -258,7 +268,7 @@ export class Listings {
     }
     await this.k.pool.query(`UPDATE listing_versions v SET state = 'refused', reason = 'The virus scan refused a file. Check it on your computer and upload it again.', updated_at = $1
       WHERE state = 'draft' AND EXISTS (SELECT 1 FROM listing_files f WHERE f.version_id = v.id AND f.state = 'infected')`, [this.k.now()]);
-    await this.k.pool.query(`UPDATE listing_versions v SET state = 'review', updated_at = $1 WHERE state = 'draft' AND NOT EXISTS (SELECT 1 FROM listing_files f WHERE f.version_id = v.id AND f.state <> 'ok')`, [this.k.now()]);
+    await this.publishReady();
     for (const t of (await this.k.pool.query<{ object_key: string }>('SELECT object_key FROM listing_trash ORDER BY created_at LIMIT 20')).rows) {
       try {
         await this.store.delete(t.object_key);
@@ -271,32 +281,17 @@ export class Listings {
     return n;
   }
 
-  // ------------------------------------------------------------------------------------------------------------------ review
-  /** What this person may decide: never the own one. */
-  async waitingFor(sub: string): Promise<ListingVersion[]> {
-    return (await this.k.pool.query<ListingVersion>(`${VERSION} WHERE v.state = 'review' AND l.owner_sub <> $1 ORDER BY v.seq LIMIT 100`, [sub])).rows;
+  /** Versions whose files are all clean, also those that waited for a moderator in an older version of this app. */
+  private async publishReady(): Promise<void> {
+    for (const v of (await this.k.pool.query<{ id: string }>(`SELECT id FROM listing_versions v WHERE state IN ('draft', 'review') AND NOT EXISTS (SELECT 1 FROM listing_files f WHERE f.version_id = v.id AND f.state <> 'ok') ORDER BY seq LIMIT 50`)).rows) {
+      await tx(this.k.lockPool, (c) => this.publish(c, v.id));
+    }
   }
 
-  async waitingSummary(sub: string): Promise<{ waiting: number; oldest: Date | null }> {
-    return (await this.k.pool.query<{ waiting: number; oldest: Date | null }>(`SELECT count(*)::int AS waiting, min(v.created_at) AS oldest FROM listing_versions v JOIN listings l ON l.id = v.listing_id WHERE v.state = 'review' AND l.owner_sub <> $1`, [sub])).rows[0]!;
-  }
-
-  async decide(staff: string, id: string, approve: boolean, reasonIn: unknown): Promise<void> {
-    const reason = (typeof reasonIn === 'string' ? reasonIn : '').trim();
-    if (!approve && (reason.length < 5 || reason.length > 300)) throw new HttpProblem(400, 'invalid_request', 'A reason is required', 'The author sees it. 5 to 300 characters.');
-    await tx(this.k.lockPool, async (c) => {
-      const v = UUID.test(id) ? (await c.query<{ listing_id: string; owner_sub: string; rental_id: string }>(
-        `SELECT v.listing_id, l.owner_sub, l.rental_id FROM listing_versions v JOIN listings l ON l.id = v.listing_id WHERE v.id = $1 AND v.state = 'review' FOR UPDATE`, [id])).rows[0] : undefined;
-      if (!v) throw new HttpProblem(409, 'not_waiting', 'This entry is not waiting any more', 'The author changed it, or somebody else decided. Reload the page.');
-      if (v.owner_sub === staff) throw new HttpProblem(403, 'own_listing', 'You cannot decide about your own listing');
-      const now = this.k.now();
-      if (approve) {
-        await this.drop(c, (await c.query<{ id: string }>(`SELECT id FROM listing_versions WHERE listing_id = $1 AND state = 'published'`, [v.listing_id])).rows.map((x) => x.id),
-          (await c.query<{ object_key: string }>('SELECT object_key FROM listing_files WHERE version_id = $1', [id])).rows.map((x) => x.object_key));
-      }
-      await c.query('UPDATE listing_versions SET state = $2, reason = $3, decided_by = $4, decided_at = $5, updated_at = $5 WHERE id = $1', [id, approve ? 'published' : 'refused', approve ? '' : reason, staff, now]);
-      await audit(this.k, c, staff, approve ? 'listing_approved' : 'listing_refused', v.rental_id, { version: id, ...(approve ? {} : { reason }) });
-    });
+  // ------------------------------------------------------------------------------------------------------------------ moderators
+  /** Everything that is visible now, for the moderator portal. */
+  async listed(): Promise<ListingVersion[]> {
+    return (await this.k.pool.query<ListingVersion>(`${VERSION} WHERE v.state = 'published' ORDER BY v.decided_at DESC LIMIT 200`)).rows;
   }
 
   /** A moderator takes a published entry down. */
