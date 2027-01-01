@@ -117,7 +117,7 @@ export const notice = (req: FastifyRequest): string => {
 
 /** Rows of the first version hold a single object instead of the list. */
 export const endpointsOf = (r: Rental): Endpoint[] => (Array.isArray(r.endpoints) ? r.endpoints : [])
-  .map((e: Endpoint) => (e.kind === 'ssh' ? { ...e, command: sshCommand(e.command, r.spec.ssh_public_key) } : e));
+  .map((e: Endpoint) => (e.kind === 'ssh' ? { ...e, command: sshCommand(e.command, r.spec.ssh_public_key, `crispr-${r.id.slice(0, 8)}`) } : e));
 /** A site nobody answers at yet: its first build, a start after a stop, or a restart. Hosting says "pending" for all of them. */
 export const siteOpensLater = (r: Rental): boolean => r.backend === 'hosting' && !r.stop_requested_at && !r.delete_requested
   && (r.state === 'requested' || r.state === 'provisioning' || ((r.state === 'active' || r.state === 'expiring') && r.backend_state === 'pending'));

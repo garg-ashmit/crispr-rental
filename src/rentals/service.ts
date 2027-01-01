@@ -181,6 +181,14 @@ export class Rentals {
     return (r && (await this.hours.left(this.k.pool, r))) ?? this.hours.freeLeft(this.k.pool, sub, weeklyHours);
   }
 
+  /** Most recent SSH public key used by this member, for auto-filling new Linux orders. */
+  async lastSshKey(sub: string): Promise<string | undefined> {
+    const row = (await this.k.pool.query<{ k: string }>(
+      `SELECT spec->>'ssh_public_key' AS k FROM rentals WHERE owner_sub = $1 AND kind = 'linux' AND coalesce(spec->>'ssh_public_key', '') <> '' ORDER BY created_at DESC LIMIT 1`,
+      [sub])).rows[0];
+    return row?.k;
+  }
+
   /** Uses a place, also while it is paused. */
   isLive(r: Rental): boolean {
     return LIVE_STATES.includes(r.state);
@@ -279,7 +287,7 @@ export class Rentals {
     if (!want.fresh) return;
     if (t.recent >= limits.maxCreatesPerHour) throw new HttpProblem(429, 'rate_limited', 'Too many new rentals', 'Please wait a while before renting again.');
     if (t.disk + w.storage_gib > limits.storageGib) {
-      throw new HttpProblem(409, 'limit_reached', 'Storage limit reached', `All your rentals together, stopped ones included, can keep at most ${limits.storageGib} GiB. Delete one you no longer need.`);
+      throw new HttpProblem(409, 'limit_reached', 'Storage limit reached', `You are using ${t.disk} of ${limits.storageGib} GiB (stopped/ended rentals kept for 7 days count too), and this plan needs ${w.storage_gib} GiB more. Delete one you no longer need first.`);
     }
   }
 

@@ -172,11 +172,49 @@ if (preview) {
   });
 }
 
-// One press is enough.
+// Restore scroll position after live polling refreshes or form submits on /rentals.
+const savedScroll = store.get('crispr_scroll');
+if (savedScroll !== null) {
+  const y = Number(savedScroll);
+  if (Number.isFinite(y) && y > 0) requestAnimationFrame(() => window.scrollTo(0, y));
+}
+const reloadKeepingScroll = () => {
+  store.set('crispr_scroll', String(window.scrollY));
+  location.reload();
+};
+
+// Poll any starting/stopping/pending rental every 4 s and reload in place only when status changes.
+const busyRows = $$('[data-busy="1"]');
+if (busyRows.length) {
+  const known = new Map(busyRows.map((el) => [el.id.replace(/^r-/, ''), `${el.dataset.state}|${el.dataset.bstate}|${el.dataset.paused}`]));
+  setInterval(async () => {
+    if (document.hidden || document.activeElement?.matches('input, textarea') || $(':popover-open')) return;
+    try {
+      const r = await fetch('/v1/rentals', { headers: { accept: 'application/json' } });
+      if (!r.ok) return;
+      const data = await r.json();
+      const items = data.items || [];
+      for (const item of items) {
+        const prev = known.get(item.id);
+        if (prev === undefined) continue;
+        const cur = `${item.state}|${item.backend_state ?? ''}|${item.paused_at ? '1' : '0'}`;
+        if (cur !== prev) {
+          reloadKeepingScroll();
+          return;
+        }
+      }
+    } catch { /* retry next tick */ }
+  }, 4000);
+}
+
+// One press is enough; also keep scroll position across /rentals action posts.
 document.addEventListener('submit', (e) => {
   if (e.target.dataset.sent) {
     e.preventDefault();
     return;
+  }
+  if (location.pathname === '/rentals' && e.target.method?.toLowerCase() === 'post') {
+    store.set('crispr_scroll', String(window.scrollY));
   }
   e.target.dataset.sent = '1';
   setTimeout(() => { delete e.target.dataset.sent; }, 8000);

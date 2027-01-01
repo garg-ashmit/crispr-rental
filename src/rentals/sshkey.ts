@@ -46,10 +46,11 @@ const KEY_FILE: Record<string, string> = { 'ssh-rsa': 'id_rsa', 'ecdsa-sha2-nist
  * The platform's command, offering one key only. ssh tries every key of the agent first, and a server hangs up after a few wrong ones ("Too many
  * authentication failures"). -J would not pass these options on to the jump host, so that one is written out. A command we do not know stays as it is.
  */
-export function sshCommand(command: string, publicKey: unknown): string {
+export function sshCommand(command: string, publicKey: unknown, hostKeyAlias?: string): string {
   const m = COMMAND.exec(command);
   if (!m) return command;
   const [, port, jump, jumpPort, target] = m;
   const key = `-i ~/.ssh/${KEY_FILE[String(publicKey ?? '').split(' ')[0]!] ?? 'id_ed25519'} -o IdentitiesOnly=yes`;
-  return `ssh ${key}${port ? ` -p ${port}` : ''}${jump ? ` -o ProxyCommand="ssh ${key}${jumpPort ? ` -p ${jumpPort}` : ''} -W %h:%p ${jump}"` : ''} ${target}`;
+  const alias = hostKeyAlias && /^[a-z0-9._-]+$/i.test(hostKeyAlias) ? ` -o HostKeyAlias=${hostKeyAlias}` : '';
+  return `ssh ${key}${alias}${port ? ` -p ${port}` : ''}${jump ? ` -o ProxyCommand="ssh ${key}${jumpPort ? ` -p ${jumpPort}` : ''} -W %h:%p ${jump}"` : ''} ${target}`;
 }
