@@ -59,6 +59,7 @@ const NOTICES: Record<string, string> = {
   ssh_key: 'The SSH key was changed. The new key works within a few minutes.',
   export: 'The archive is being created. It appears under "Download data" when it is ready.',
   restored: 'The service is starting again from its backup. This page updates by itself.',
+  plan_changed: 'Plan updated. Your data is kept.',
   reported: 'Thank you. The club looks at every report. For something urgent, also tell a member of the club in person.',
   admin_done: 'Done, and written to the audit log.',
   admin_stopping: 'The stop was recorded. Rentals whose platform does not answer are stopped as soon as it does.',
@@ -70,7 +71,7 @@ const LABEL: Record<string, string> = {
 export const BACKEND_LABEL: Record<string, string> = { hosting: 'Hosting', 'linux-instances': 'Linux instances', 'game-lobbies': 'Game rooms' };
 
 const REASON: Record<string, string> = {
-  stopped_by_member: 'You stopped it', deleted_by_member: 'You deleted it', time_used_up: 'The booked time ended', no_tokens: 'Your tokens ran out',
+  stopped_by_member: 'You stopped it', deleted_by_member: 'You deleted it', time_used_up: 'The booked time ended', hours_used: 'Hours used up', no_tokens: 'Your tokens ran out',
   platform_stopped: 'The platform stopped it', provision_timeout: 'It was not ready in time', backend_refused: 'The platform refused it', backend_failed: 'It could not start',
   platform_lost: 'The platform lost it', ledger_unavailable: 'Tokens could not be checked', account_inactive: 'Your account is not active',
 };
@@ -132,7 +133,7 @@ const size = (mib: number): string => (mib >= 1024 ? `${mib / 1024} GB` : `${mib
 export const planSize = (p: Pick<Plan, 'resources'>): string => `${FRACTION[p.resources.cpu_millicores] ?? p.resources.cpu_millicores / 1000} CPU, ${size(p.resources.memory_mib)} memory`;
 export const planUse = (p: Plan): string => {
   const db = Number(p.resources.extra?.database_mib ?? 0);
-  return `${p.weekly_hours ? `${p.weekly_hours} hours per week, ` : ''}${p.resources.storage_gib} GB storage${db ? (db <= 128 ? ', small database' : ', database') : ''}. ${p.description}`;
+  return `${p.weekly_hours ? `${p.weekly_hours} hours${p.display_tokens_per_period ? ' total' : ' per week'}, ` : ''}${p.resources.storage_gib} GB storage${db ? (db <= 128 ? ', small database' : ', database') : ''}. ${p.description}`;
 };
 export const tokensPerWeek = (n: number): string => (n ? `${plural(n, 'token')} per week` : 'Free');
 

@@ -110,8 +110,9 @@ for (const row of $$('[data-update]')) {
       if ((u.phase ?? '') === row.dataset.was) return;
       // Somebody is typing: the page waits until that is done.
       if (document.activeElement?.matches('input, textarea') || $(':popover-open')) return;
-      if (!u.phase && !u.failed) store.set('said', `${name} is up to date`);
-      location.reload();
+      if (!u.phase && !u.failed) toast(`${name} is up to date`);
+      row.dataset.was = u.phase ?? '';
+      await refreshCard(row.dataset.update);
     } catch { /* the next round asks again */ }
   }, 5000);
 }
@@ -183,11 +184,42 @@ const reloadKeepingScroll = () => {
   location.reload();
 };
 
-// Poll any starting/stopping/pending rental every 4 s and reload in place only when status changes.
-const busyRows = $$('[data-busy="1"]');
-if (busyRows.length) {
+// Swap changed rental cards in place via fetch('/rentals') + DOMParser so there is no full-page flash or scroll jump.
+async function refreshCard(id) {
+  try {
+    const r = await fetch(location.pathname + location.search, { headers: { accept: 'text/html' } });
+    if (!r.ok) return false;
+    const doc = new DOMParser().parseFromString(await r.text(), 'text/html');
+    const nextCard = id ? doc.getElementById(`r-${id}`) : null;
+    const curCard = id ? document.getElementById(`r-${id}`) : null;
+    if (nextCard && curCard && nextCard.closest('section') === curCard.closest('section')) {
+      // Only check same section index (Active vs Ended); if moved between sections, replace the whole list block.
+    }
+    const curLists = $$('.blk .list');
+    const nextLists = $$('.blk .list', doc);
+    const sameSection = nextCard && curCard && [...curLists].findIndex((l) => l.contains(curCard)) === [...nextLists].findIndex((l) => l.contains(nextCard));
+    if (sameSection) {
+      const y = window.scrollY;
+      curCard.outerHTML = nextCard.outerHTML;
+      window.scrollTo(0, y);
+      return true;
+    }
+    if (curLists.length === nextLists.length && curLists.length) {
+      const y = window.scrollY;
+      curLists.forEach((l, i) => { l.innerHTML = nextLists[i].innerHTML; });
+      window.scrollTo(0, y);
+      return true;
+    }
+  } catch { /* fall back to next poll */ }
+  return false;
+}
+
+// Poll any starting/stopping/pending rental every 4 s and update in place without full page reload.
+const pollBusy = () => {
+  const busyRows = $$('[data-busy="1"]');
+  if (!busyRows.length) return;
   const known = new Map(busyRows.map((el) => [el.id.replace(/^r-/, ''), `${el.dataset.state}|${el.dataset.bstate}|${el.dataset.paused}`]));
-  setInterval(async () => {
+  const tick = async () => {
     if (document.hidden || document.activeElement?.matches('input, textarea') || $(':popover-open')) return;
     try {
       const r = await fetch('/v1/rentals', { headers: { accept: 'application/json' } });
@@ -199,13 +231,15 @@ if (busyRows.length) {
         if (prev === undefined) continue;
         const cur = `${item.state}|${item.backend_state ?? ''}|${item.paused_at ? '1' : '0'}`;
         if (cur !== prev) {
-          reloadKeepingScroll();
-          return;
+          known.set(item.id, cur);
+          await refreshCard(item.id);
         }
       }
     } catch { /* retry next tick */ }
-  }, 4000);
-}
+  };
+  setInterval(tick, 4000);
+};
+pollBusy();
 
 // One press is enough; also keep scroll position across /rentals action posts.
 document.addEventListener('submit', (e) => {

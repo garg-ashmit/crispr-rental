@@ -33,20 +33,27 @@ export class Hours {
     return this.week(new Date(this.week(t).getTime() + 8 * DAY_MS));
   }
 
-  private async recorded(c: Q, scope: string): Promise<number> {
+  private async recorded(c: Q, scope: string, allTime = false): Promise<number> {
+    if (allTime) return Number((await c.query<{ seconds: string }>('SELECT coalesce(sum(seconds), 0) AS seconds FROM running_hours WHERE scope = $1', [scope])).rows[0]?.seconds ?? 0);
     return Number((await c.query<{ seconds: string }>('SELECT seconds FROM running_hours WHERE scope = $1 AND week_start = $2', [scope, this.week()])).rows[0]?.seconds ?? 0);
   }
 
-  /** Seconds left this week; undefined: not limited. */
+  /** Seconds left; undefined: not limited. Paid plans count total session hours (do not reset Monday); free plans reset every Monday. */
   async left(c: Q, r: Counted & Pick<Rental, 'state' | 'paused_at' | 'running_since' | 'backend'>): Promise<number | undefined> {
     if (!r.weekly_hours) return undefined;
-    let used = await this.recorded(c, hoursScope(r));
+    const paid = r.price_per_period > 0;
+    let used = await this.recorded(c, hoursScope(r), paid);
     if ((r.state === 'active' || r.state === 'expiring') && !r.paused_at && r.running_since) {
       const until = (await c.query<{ until: Date }>('SELECT until FROM usage_cursors WHERE backend = $1', [r.backend])).rows[0]?.until;
-      const from = Math.max(r.running_since.getTime(), this.week().getTime(), until?.getTime() ?? 0);
+      const from = Math.max(r.running_since.getTime(), paid ? 0 : this.week().getTime(), until?.getTime() ?? 0);
       used += Math.max(0, (this.k.now().getTime() - from) / 1000);
     }
     return Math.max(0, r.weekly_hours * 3600 - used);
+  }
+
+  /** Reset a paid rental's hours bucket when a member explicitly re-buys a new session. */
+  async reset(c: Q, rentalId: string): Promise<void> {
+    await c.query('DELETE FROM running_hours WHERE scope = $1', [`rental:${rentalId}`]);
   }
 
   /** Free hours of a person who may have no machine at the moment. */

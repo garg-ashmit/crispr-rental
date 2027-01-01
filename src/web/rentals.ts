@@ -47,7 +47,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
 
   /** Two short lines: the term and its price. */
   const term = (r: Rental, left?: number): string => {
-    if (left !== undefined && running(r) && !rentals.renewable(r)) return `<span>${left ? span(left) : 'No hours'} left</span><span>this week</span>`;
+    if (left !== undefined && running(r) && !rentals.renewable(r)) return `<span>${left ? span(left) : 'No hours'} left</span><span>${r.price_per_period ? 'total' : 'this week'}</span>`;
     const price = r.token_exempt || !r.price_per_period ? 'Free' : r.period === 'week' ? tokensPerWeek(r.price_per_period) : `${plural(r.price_per_period, 'token')} per ${esc(r.period)}`;
     if (!running(r) || !r.active_until) return `<span>${r.period === 'week' ? 'Term: 1 week' : ''}</span><span>${price}</span>`;
     if (r.grace_until) return `<span><b>Not enough tokens</b></span><span>Stops ${until(r.grace_until)}</span>`;
@@ -152,17 +152,30 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
   };
 
   /** What is behind "Manage". Loaded only for the one rental that is opened. */
+  const COPY_ICON = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>';
+  const planDialog = (r: Rental, v: Viewer, linuxPlans: Awaited<ReturnType<typeof rentals.plans>>, label = 'Change plan'): string => {
+    const isLiveNow = running(r);
+    const options = linuxPlans.filter((p) => p.period === 'week' && p.display_tokens_per_period > 0 && (!isLiveNow || p.display_tokens_per_period > r.price_per_period));
+    if (!options.length) return '';
+    const id = `pl-${r.id}`;
+    return `<button class="btn sm${isLiveNow ? '' : ' pri'}" type="button" popovertarget="${id}">${esc(label)}</button><dialog id="${id}" popover aria-labelledby="${id}-t"><div class="dlg">${DIALOG_X(id)}<div class="bd"><h2 id="${id}-t">${esc(label)} · ${esc(shortName(r))}</h2>
+      <p>${isLiveNow ? 'Pay the token difference to upgrade resources immediately while keeping all files.' : 'Start a fresh paid session with your existing files preserved. Paid sessions include 20 hours total (re-buyable after ending).'}</p>
+      ${post(r, v, 'change-plan', `<input type="hidden" name="request_id" value="${randomUUID()}"><div class="stack">${options.map((p, i) => {
+        const diff = isLiveNow ? Math.max(0, p.display_tokens_per_period - r.price_per_period) : p.display_tokens_per_period;
+        return `<label class="fl" style="cursor:pointer;gap:10px;align-items:center"><input type="radio" name="plan" value="${esc(p.slug)}"${i === 0 ? ' checked' : ''}><span><b>${esc(p.name)}</b><br><span class="by">${esc(planSize(p))}, ${p.resources.storage_gib} GB${p.weekly_hours ? `, ${p.weekly_hours} h total` : ''}</span></span><b>${diff} tokens${isLiveNow ? ' diff' : ''}</b></label>`;
+      }).join('')}</div><div class="acts"><button class="btn pri" type="submit">${isLiveNow ? 'Upgrade now' : 'Start session'}</button><button class="btn" type="button" popovertarget="${id}" popovertargetaction="hide">Cancel</button></div>`, 'stack')}</div></div></dialog>`;
+  };
   const manage = async (r: Rental, v: Viewer, u: UpdateInfo | null): Promise<string> => {
     const f = FEATURES[r.backend]!;
     const up = running(r) || r.state === 'provisioning';
     const quiet = !r.stop_requested_at && !r.delete_requested;
-    const [copies, next, log] = await Promise.all([rentals.exports.list(r.id), rentals.exports.nextAt(r.id, r.owner_sub), r.backend === 'hosting' ? siteLog(r, v) : linuxLog(r)]);
+    const [copies, next, log, allPlans] = await Promise.all([rentals.exports.list(r.id), rentals.exports.nextAt(r.id, r.owner_sub), r.backend === 'hosting' ? siteLog(r, v) : linuxLog(r), r.kind === 'linux' ? rentals.plans() : Promise.resolve([])]);
     const ssh = r.paused_at ? undefined : endpointsOf(r).find((e) => e.kind === 'ssh');
     const more = bookable(r);
     const buttons = !quiet ? '' : [
       rentals.renewable(r) ? post(r, v, 'renew', `<input type="hidden" name="request_id" value="${randomUUID()}"><button class="btn sm pri" type="submit">Renew for one week</button>`) : '',
       r.period !== 'week' && running(r) && more > 0 ? post(r, v, 'extend', `<input type="hidden" name="request_id" value="${randomUUID()}"><input type="hidden" name="periods" value="1"><button class="btn sm" type="submit">Extend by one ${esc(r.period)}</button>`) : '',
-      ssh?.kind === 'ssh' ? `<button class="btn sm nojs-hide" type="button" data-copy="${esc(ssh.command)}" data-said="SSH command copied">Copy SSH command</button>` : '',
+      r.kind === 'linux' && running(r) ? planDialog(r, v, allPlans.filter((p) => p.backend === 'linux-instances'), 'Upgrade plan') : '',
       r.kind === 'linux' && running(r) ? keyDialog(r, v) : '',
       f.restart && up && !r.paused_at ? post(r, v, 'restart', '<button class="btn sm" type="submit">Restart</button>') : '',
       rentals.exports.on && r.started_at && r.kind !== 'room' ? downloadDialog(r, v, copies, next) : '',
@@ -172,7 +185,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     return `<div class="fold"><div class="more">
       ${r.message && r.backend_state === 'failed' ? `<div class="err">${esc(r.message)}</div>` : ''}
       <div class="acts">${buttons}</div>
-      ${ssh?.kind === 'ssh' ? `<div class="stack"><code class="cmd" tabindex="0">${esc(ssh.command)}</code><p class="fine">Run this command in a terminal on your computer. If your key is in another file, change its name in the command.</p></div>` : ''}
+      ${ssh?.kind === 'ssh' ? `<div class="stack"><div class="cmdbox"><code class="cmd" tabindex="0">${esc(ssh.command)}</code><button class="cmd-copy nojs-hide" type="button" data-copy="${esc(ssh.command)}" data-said="SSH command copied" aria-label="Copy SSH command" title="Copy SSH command">${COPY_ICON}</button></div><p class="fine">Run this command in a terminal on your computer. If your key is in another file, change its name in the command.</p></div>` : ''}
       <dl class="meta">${r.backend === 'hosting' ? `<div><dt>Address</dt><dd>${siteOpensLater(r) || !running(r) ? `${esc(url)}<br><span class="by">opens when it is ready</span>` : `<a class="link" href="${esc(url)}" target="_blank" rel="noopener noreferrer">${esc(url)}</a>`}</dd></div><div><dt>Source</dt><dd>${esc(r.spec.image ?? r.spec.git_url)}</dd></div>` : `<div><dt>System</dt><dd>${esc(r.label)}</dd></div>`}
         <div><dt>Plan</dt><dd>${esc(planSize(r))}, ${esc(r.resources.storage_gib)} GB storage</dd></div><div><dt>Term</dt><dd>${r.active_until ? `until ${until(r.active_until)}` : 'begins when the service is ready'}</dd></div></dl>
       ${f.env && r.started_at ? `<details class="dd"><summary>Environment variables (${r.env_names.length})</summary><div>${post(r, v, 'env', `${r.env_names.length ? `<p class="fine">Select a variable to remove it. Values are not displayed.</p><div class="checks">${r.env_names.map((n) => `<label><input type="checkbox" name="unset" value="${esc(n)}"><code>${esc(n)}</code></label>`).join('')}</div>` : ''}
@@ -199,7 +212,11 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     const making = copies.some((x) => x.state === 'running');
     const ready = copies.find((x) => rentals.exports.available(x));
     const note = r.env_names.length ? ` Enter its environment variables again afterwards: ${r.env_names.join(', ')}.` : '';
-    const again = r.admin_locked || wait || making ? '' : copy ? (rentals.restorable(r) ? restartDialog(r, v, note) : '') : post(r, v, 'resume', `<button class="btn sm" type="submit">${failed && !r.started_at ? 'Try again' : 'Restart'}</button>`);
+    const linuxPlans = r.kind === 'linux' && r.state === 'stopped' && !r.admin_locked && !wait ? (await rentals.plans()).filter((p) => p.backend === 'linux-instances') : [];
+    const again = r.admin_locked || wait || making ? ''
+      : copy ? (rentals.restorable(r) ? restartDialog(r, v, note) : '')
+      : r.kind === 'linux' && r.stop_reason === 'hours_used' ? planDialog(r, v, linuxPlans, 'Start new session')
+      : `${r.kind === 'linux' && r.state === 'stopped' ? planDialog(r, v, linuxPlans, 'Change plan') : ''}${post(r, v, 'resume', `<button class="btn sm" type="submit">${failed && !r.started_at ? 'Try again' : 'Restart'}</button>`)}`;
     const get = ready ? `<a class="btn sm" href="/rentals/${esc(r.id)}/exports/${esc(ready.id)}">Download</a>` : '';
     const id = `gone-${r.id}`;
     return `<div class="item" id="r-${esc(r.id)}"><div class="rent"><div><b>${esc(shortName(r))}</b><span>${kindPlan(r)}</span></div><div><span class="dotc ${failed ? 'r' : 'off'}">${failed ? 'Failed' : 'Ended'}</span><span>${failed ? esc(r.message ?? '') : `${day(over)}${r.stop_reason && r.stop_reason !== 'stopped_by_member' && r.stop_reason !== 'time_used_up' ? `. ${esc(reasonText(r.stop_reason))}` : ''}`}</span></div>
@@ -300,6 +317,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
     return reply.redirect(`/rentals?open=${id}&notice=${on ? 'auto_on' : 'auto_off'}#r-${id}`, 303);
   });
   act('ssh-key', 'ssh_key', (v, id, b) => rentals.changeSshKey(user(v), id, b.ssh_public_key));
+  act('change-plan', 'plan_changed', (v, id, b) => rentals.changePlan(user(v), id, String(b.plan ?? ''), String(b.request_id ?? '')));
   act('export', 'export', (v, id) => d.rentals.startExport(user(v), id));
   act('env', 'env', (v, id, b) => d.rentals.patchEnv(user(v), id, b.env, ([] as unknown[]).concat(b.unset ?? []).map(String)));
   act('delete', 'deleted', (v, id, b) => {

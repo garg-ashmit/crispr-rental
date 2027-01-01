@@ -423,6 +423,7 @@ export class Rentals {
       if (LIVE_STATES.includes(r.state)) return; // double click
       if (r.state !== 'stopped' && r.state !== 'failed' || r.delete_requested) throw new HttpProblem(409, 'not_stopped', 'This rental cannot be started');
       if (r.admin_locked) throw new HttpProblem(403, 'locked', 'Stopped by an administrator', 'Please contact the club. Your data is kept meanwhile.');
+      if (r.stop_reason === 'hours_used' && r.price_per_period > 0) throw new HttpProblem(409, 'hours_used', 'Session hours used up', 'Start a new paid session with "Change plan" to continue with your files.');
       const base = { ...r, periods_planned: r.periods_used, run_first_period: r.periods_used };
       const periods = this.count(periodsIn, bookable(base), r.period);
       await this.mayStart(c, u.sub, { backend: r.backend, resources: r.resources, fresh: false, free: r.period === 'week' && r.price_per_period === 0 });
@@ -586,10 +587,102 @@ export class Rentals {
   }
 
   // ------------------------------------------------------------------------------------------------------------------ terms
-  /** The last day of a week: the next one can be booked. */
+  /** Paid Linux sessions with an hour cap are re-buyable after ending, not extendable/renewable. */
   renewable(r: Rental): boolean {
+    if (r.backend === 'linux-instances' && r.price_per_period > 0 && r.weekly_hours) return false;
     return r.period === 'week' && (r.state === 'active' || r.state === 'expiring') && !r.stop_requested_at && !r.delete_requested && r.periods_used >= r.periods_planned
       && !!r.active_until && this.k.now() >= lastPart(r, r.active_until, this.k.s.expiringFraction);
+  }
+
+  /**
+   * Change a Linux rental's plan while keeping its container and files:
+   * - Running session: upgrades to a higher paid plan by paying the price difference (updates resources in place).
+   * - Stopped/ended session (incl. hours_used): starts a fresh paid session on the chosen plan (same or bigger) with fresh hours.
+   */
+  async changePlan(u: User, id: string, planSlug: string, requestId: string): Promise<void> {
+    if (!UUID.test(requestId)) throw new HttpProblem(400, 'invalid_request', 'Please reload the page and try again');
+    const plan = await this.plan(planSlug);
+    if (plan.backend !== 'linux-instances' || plan.period !== 'week' || !plan.display_tokens_per_period) {
+      throw new HttpProblem(400, 'invalid_request', 'Choose a paid Linux plan', 'You can move to any paid Linux plan and keep your files.');
+    }
+    await tx(this.k.lockPool, async (c) => {
+      await this.memberLock(c, u.sub);
+      const r = await lockRental(c, id);
+      if (!r || r.owner_sub !== u.sub) throw noRental();
+      if (r.kind !== 'linux' || r.state === 'deleted' || r.delete_requested) throw new HttpProblem(409, 'not_offered', 'Plan cannot be changed for this rental');
+      if (r.admin_locked) throw new HttpProblem(403, 'locked', 'Stopped by an administrator', 'Please contact the club. Your data is kept meanwhile.');
+      const live = LIVE_STATES.includes(r.state);
+      if (live && plan.display_tokens_per_period <= r.price_per_period) {
+        throw new HttpProblem(400, 'invalid_request', 'Choose a higher plan', 'Running sessions can only be upgraded to a higher plan. Wait for this session to end to restart on the same or smaller plan.');
+      }
+      if (!live && r.state !== 'stopped') throw new HttpProblem(409, 'not_stopped', 'This rental cannot change plans right now');
+      if (r.spec.image && plan.excluded_images.includes(String(r.spec.image))) {
+        throw new HttpProblem(400, 'invalid_request', 'System not offered on this plan', 'Choose another plan for this operating system.');
+      }
+      // Resource limit check using only the delta for live rentals (or full size for stopped ones).
+      const limits = await this.limits(c);
+      const t = (await c.query<{ cpu: number; mem: number; disk: number }>(
+        `SELECT coalesce(sum((res.v->>'cpu_millicores')::int) FILTER (WHERE r.state = ANY($2) AND r.id <> $3), 0)::int AS cpu,
+                coalesce(sum((res.v->>'memory_mib')::int) FILTER (WHERE r.state = ANY($2) AND r.id <> $3), 0)::int AS mem,
+                coalesce(sum((res.v->>'storage_gib')::int) FILTER (WHERE r.state <> 'deleted' AND r.id <> $3), 0)::int AS disk
+           FROM rentals r JOIN plans p ON p.id = r.plan_id CROSS JOIN LATERAL (SELECT coalesce(r.resources, p.resources) AS v) res WHERE r.owner_sub = $1`,
+        [u.sub, LIVE_STATES, id])).rows[0]!;
+      const w = plan.resources;
+      if (t.cpu + w.cpu_millicores > limits.cpuMillicores || t.mem + w.memory_mib > limits.memoryMib) {
+        throw new HttpProblem(409, 'limit_reached', 'Resource limit reached', `All your running rentals together can use at most ${limits.cpuMillicores / 1000} CPUs and ${limits.memoryMib / 1024} GiB of memory.`);
+      }
+      if (t.disk + w.storage_gib > limits.storageGib) {
+        throw new HttpProblem(409, 'limit_reached', 'Storage limit reached', `You are using ${t.disk} of ${limits.storageGib} GiB (stopped/ended rentals count too), and this plan needs ${w.storage_gib} GiB.`);
+      }
+      const exempt = this.isExempt(u);
+      const chargeUnits = live ? Math.max(0, plan.units_per_period - r.units_per_period) : plan.units_per_period;
+      if (!exempt && chargeUnits > 0) {
+        const payCost = live ? Math.max(0, plan.display_tokens_per_period - r.price_per_period) : plan.display_tokens_per_period;
+        const s = await this.k.ledger.summary(u.sub).catch(() => undefined);
+        if (s && !s.exempt && s.balance < payCost) {
+          throw new HttpProblem(409, 'insufficient_funds', 'Not enough tokens', `This change costs ${payCost} tokens, and you have ${s.balance} available.`);
+        }
+        await this.k.ledger.spend({
+          userId: u.sub, reason: plan.ledger_reason, quantity: chargeUnits,
+          reference: `rental:${id}:plan:${requestId}`, idempotencyKey: `rental:${id}:plan:${requestId}`,
+        }).catch((e: unknown) => { throw e instanceof LedgerError ? ledgerProblem(e) : e; });
+      }
+      const now = this.k.now();
+      if (!live) {
+        // Fresh paid session on the same container: reset paid hours bucket and start it back up with existing data.
+        await this.hours.reset(c, id);
+        await this.takePlace(c, u.sub, r.backend, false, { paidAlready: true });
+        await updateRental(this.k, c, id, {
+          plan_id: plan.id, plan_name: plan.name, plan_slug: plan.slug, resources: plan.resources,
+          price_per_period: plan.display_tokens_per_period, units_per_period: plan.units_per_period,
+          weekly_hours: plan.weekly_hours, token_exempt: exempt,
+        });
+        const updated = (await lockRental(c, id))!;
+        const n = ((await this.billing.current(c, id))?.n ?? 0) + 1;
+        const ends = new Date(now.getTime() + PERIOD_SECONDS.week * 1000);
+        await c.query(
+          `INSERT INTO billing_periods (rental_id, n, started_at, ends_at, units, quantity, state, idempotency_key)
+           VALUES ($1, $2, $3, $4, $5, $5, 'settled', $6)`,
+          [id, n, now, ends, plan.units_per_period, `rental:${id}:plan:${requestId}`]);
+        await setState(this.k, c, updated, 'requested', 'plan_changed', {
+          pending_op: r.started_at ? 'resume' : 'create', periods_planned: r.periods_used + 1,
+          provision_started_at: now, next_check_at: now, delete_after: null, stop_reason: null, stopped_by: null,
+          stopped_at: null, stop_requested_at: null, stop_request: null, message: 'Starting on the new plan with your files.',
+        });
+        // Push updated resources to the backend in place (best-effort; reconcile/start handles retry if busy).
+        await this.k.backends[r.backend].put(id, { owner_sub: r.owner_sub, plan: plan.resources, spec: r.spec }).catch(() => undefined);
+      } else {
+        await this.k.backends[r.backend].put(id, { owner_sub: r.owner_sub, plan: plan.resources, spec: r.spec }).catch((e: unknown) => {
+          throw new HttpProblem(503, 'backend_unavailable', 'Could not resize right now', (e as Error).message || 'Please try again in a moment.');
+        });
+        await updateRental(this.k, c, id, {
+          plan_id: plan.id, plan_name: plan.name, plan_slug: plan.slug, resources: plan.resources,
+          price_per_period: plan.display_tokens_per_period, units_per_period: plan.units_per_period,
+          weekly_hours: plan.weekly_hours, token_exempt: exempt, message: `Upgraded to ${plan.name}. Your files are kept.`,
+        });
+      }
+      await audit(this.k, c, u.sub, 'plan_changed', id, { plan: plan.slug, live, chargeUnits });
+    });
   }
 
   /** One more week. Its tokens are charged when it begins. */
