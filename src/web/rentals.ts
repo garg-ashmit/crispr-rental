@@ -48,7 +48,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
   /** Two short lines: the term and its price. */
   const term = (r: Rental, left?: number): string => {
     if (left !== undefined && running(r) && !rentals.renewable(r)) return `<span>${left ? span(left) : 'No hours'} left</span><span>${r.price_per_period ? 'total' : 'this week'}</span>`;
-    const price = r.token_exempt || !r.price_per_period ? 'Free' : r.period === 'week' ? tokensPerWeek(r.price_per_period) : `${plural(r.price_per_period, 'token')} per ${esc(r.period)}`;
+    const price = r.token_exempt || !r.price_per_period ? 'Free' : r.backend === 'linux-instances' && r.weekly_hours ? `${plural(r.price_per_period, 'token')} for ${r.weekly_hours} h` : r.period === 'week' ? tokensPerWeek(r.price_per_period) : `${plural(r.price_per_period, 'token')} per ${esc(r.period)}`;
     if (!running(r) || !r.active_until) return `<span>${r.period === 'week' ? 'Term: 1 week' : ''}</span><span>${price}</span>`;
     if (r.grace_until) return `<span><b>Not enough tokens</b></span><span>Stops ${until(r.grace_until)}</span>`;
     const ahead = r.periods_planned - r.periods_used;
@@ -246,7 +246,7 @@ export function registerRentals(app: FastifyInstance, d: PageDeps): void {
       title: 'My Rentals', viewer: v, active: 'mine', still: rows.some((x) => x.includes(' data-update="')), refresh: (all.some(busy) || queue.some((e) => e.state === 'offered' && e.backend === 'hosting')) && (!open || busy(open)) ? 5 : !open && queue.some((e) => e.state === 'waiting') ? 30 : undefined, body: `
       <div class="head"><div><h1 class="t">My Rentals</h1><p class="lead">Your active services, recent services and their usage.</p></div><div class="state">${live.length} of ${(await rentals.limits()).maxActivePerUser} in use</div></div>
       ${notice(req)}${stubBanner()}
-      <section class="blk"><h2 class="s">Active</h2><div class="list">${rows.join('') + waiting.join('') || '<div class="empty"><p>You have no active rentals.</p><a class="btn pri" href="/">Start renting</a></div>'}</div></section>
+      <section class="blk"><h2 class="s">Active</h2><div class="list">${rows.join('') + waiting.join('') || '<div class="empty"><p>You have no active rentals.</p></div>'}</div></section>
       <section class="blk"><h2 class="s">Ended in the last ${keep}</h2><p class="subl">${rentals.exports.on ? 'Backups are' : 'Data is'} kept for ${keep} after the term. Restart a service to continue where you stopped, or delete it now.</p><div class="list">${past.join('') || `<div class="empty"><p>Nothing here. Ended services appear for ${keep}.</p></div>`}</div></section>
       <details class="dd"><summary>Show history</summary><div>${gone.length ? `<table class="hist"><tr><th>Name</th><th>Service</th><th class="h">Period</th><th>Spent</th></tr>${gone.map((r) => `<tr><td><b>${esc(r.backend === 'hosting' ? r.label.split('.')[0] : r.label)}</b></td><td>${kindPlan(r)}</td><td class="h">${shortDay(r.started_at)} to ${shortDay(r.stopped_at ?? r.deleted_at)}</td><td>${r.spent ? plural(Math.round(r.spent), 'token') : 'Free'}</td></tr>`).join('')}</table>` : '<p style="margin:0">No earlier services.</p>'}</div></details>`,
     });
