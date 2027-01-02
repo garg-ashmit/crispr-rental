@@ -111,8 +111,8 @@ const consumer = amqpUrl
         await rentals.forgetUser(data.user_id);
       },
       'user.renamed': async (data) => {
-        if (typeof data.user_id !== 'string' || typeof data.new_name !== 'string' || !data.new_name) throw new Poison('user_id or new_name is missing');
-        await rentals.listings.renamed(data.user_id, data.new_name);
+        if (typeof data.user_id !== 'string' || typeof data.display_name !== 'string' || !data.display_name.trim() || data.display_name.length > 80) throw new Poison('user_id or display_name is missing');
+        await rentals.listings.renamed(data.user_id, data.display_name.trim());
       },
       'rental.state_changed': async (data) => {
         if (typeof data.rental_id !== 'string' || !UUID.test(data.rental_id)) throw new Poison('rental_id is missing');

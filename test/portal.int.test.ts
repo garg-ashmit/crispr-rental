@@ -253,6 +253,9 @@ suite('for other apps, documentation and the game server', () => {
       const banned = await s.get('/games/servers');
       expect(banned).toContain('Griefing &lt;b&gt;');
       expect(banned).not.toContain('mc.example.test');
+      answer = (m, p) => (p.includes('/players/') ? [200, { name: 'old_name', banned: false, has_password: true }] : was(m, p));
+      const mismatch = await (await signIn({ name: 'new name!' })).get('/games/servers');
+      expect(mismatch).toContain('Your game name is still <b>old_name</b>. Your new name is taken or not possible in the game (3 to 16 letters, digits, _).');
       answer = () => { throw new Error('down'); };
       expect(await s.get('/games/servers?x')).toContain('The game server is not available');
       expect((await s.post({ p1: SECRET, p2: SECRET })).statusCode).toBe(503);
