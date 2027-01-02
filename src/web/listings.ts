@@ -91,36 +91,66 @@ export function listingViews(d: PageDeps) {
 
   const input = (f: Form, k: string, label: string, attr = '', help = '') => `<label class="field">${label}<input name="${k}" value="${val(f, k)}" autocomplete="off" ${attr}>${help ? `<small>${help}</small>` : ''}</label>`;
   const area = (f: Form, k: string, label: string, attr = '', help = '') => `<label class="field">${label}<textarea name="${k}" ${attr}>${val(f, k)}</textarea>${help ? `<small>${help}</small>` : ''}</label>`;
-  /** The fields of an entry. Begins with a Website / Game to download switch. Files come last so everything before them is checked first. */
+  const ring = (done = false) => `<div class="dz-ring" data-dz-ring data-state="${done ? 'done' : 'idle'}" aria-label="Upload status"><svg viewBox="0 0 44 44" aria-hidden="true"><circle class="bg" cx="22" cy="22" r="18"/><circle class="fg" cx="22" cy="22" r="18" style="${done ? 'stroke-dashoffset:0' : ''}"/></svg><span class="dz-pct" data-dz-pct>${done ? '100%' : '0%'}</span><span class="dz-tick" aria-hidden="true">✓</span></div>`;
+  /** The fields of an entry. Poster dropbox first, type switch directly below it, then URL box or file dropbox. Files stay in DOM so everything before them validates first. */
   const fields = async (defaultKind: 'website' | 'game', f: Form, v: Viewer | undefined, had?: ListingVersion): Promise<string> => {
     const kind: 'website' | 'game' = f.l_kind === 'game' ? 'game' : f.l_kind === 'website' ? 'website' : defaultKind;
     const game = kind === 'game';
     const exts = ALLOWED_EXTENSIONS.join(', ');
+    const posterKeep = had?.has_poster ? 'Current poster kept — select a new file to replace' : 'No file selected';
+    const filesDrop = rentals.listings.files
+      ? `<div class="dropzone" data-drop="files"><input class="dz-input" type="file" name="l_files" multiple accept="${ALLOWED_EXTENSIONS.join(',')}"><div class="dz-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></div><div class="dz-body"><div class="dz-title">Drop game or app files here</div><div class="dz-meta">Up to ${MAX_FILES} files (${esc(exts)}) · ${FILES_MB} MB in total</div><div class="dz-file" data-dz-name>${had?.files.length ? `${had.files.length} current file${had.files.length === 1 ? '' : 's'} kept — select new files to replace after scan` : 'No files selected'}</div></div><button type="button" class="btn sm dz-btn nojs-hide" data-dz-pick>Select files</button>${ring(!!had?.files.length)}</div>`
+      : `<div class="dropzone dz-off"><div class="dz-icon" aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 16V4m0 0-4 4m4-4 4 4M4 16v3a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-3"/></svg></div><div class="dz-body"><div class="dz-title">Game or app file upload</div><div class="dz-meta">File uploads are not enabled on this server yet (needs storage and virus scanner).</div></div>${ring(false)}</div>`;
     return `<div class="lform form">
-      <div class="seg" role="radiogroup" aria-label="Listing type">
-        <label><input type="radio" name="l_kind" id="lk-website" value="website"${game ? '' : ' checked'}>Website</label>
-        <label><input type="radio" name="l_kind" id="lk-game" value="game"${game ? ' checked' : ''}>Game to download</label>
+      <div class="field">
+        <span class="field-lbl">Poster image</span>
+        <div class="dropzone" data-drop="poster">
+          <input class="dz-input" type="file" name="l_poster" accept="image/png,image/jpeg,image/webp">
+          <div class="dz-thumb" data-dz-thumb${had?.has_poster ? '' : ' hidden'}>${had?.has_poster ? `<img src="/listings/${esc(had.id)}/poster" alt="Poster preview">` : '<img alt="Poster preview">'}</div>
+          <div class="dz-icon" data-dz-icon${had?.has_poster ? ' hidden' : ''} aria-hidden="true"><svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="3" y="4" width="18" height="16" rx="2"/><circle cx="9" cy="9.5" r="1.5"/><path d="m21 15-5-5L5 20"/></svg></div>
+          <div class="dz-body">
+            <div class="dz-title">Drop poster here</div>
+            <div class="dz-meta">PNG, JPG or WebP only · 16:9 crop · up to 2 MB</div>
+            <div class="dz-file" data-dz-name>${posterKeep}</div>
+          </div>
+          <button type="button" class="btn sm dz-btn nojs-hide" data-dz-pick>Select file</button>
+          ${ring(!!had?.has_poster)}
+        </div>
+      </div>
+      <div class="field">
+        <span class="field-lbl">What are you listing?</span>
+        <div class="seg" role="radiogroup" aria-label="What are you listing?">
+          <label><input type="radio" name="l_kind" id="lk-website" value="website"${game ? '' : ' checked'}>Website or web game</label>
+          <label><input type="radio" name="l_kind" id="lk-game" value="game"${game ? ' checked' : ''}>Downloadable game or app</label>
+        </div>
+      </div>
+      <div class="if-website form">
+        ${input(f, 'l_ext_url', 'Website or web game address (optional)', 'maxlength="300" inputmode="url" placeholder="https://example.org/project"', 'HTTPS only. Leave empty to link to your rental address. No IP addresses or platform links except student sites.')}
+      </div>
+      <div class="if-game form">
+        <span class="field-lbl">Upload application or game files</span>
+        ${filesDrop}
       </div>
       <div class="pair">${input(f, 'l_title', 'Title', `maxlength="60" placeholder="${game ? 'Star Chaser' : 'My Project'}"`)}
         <div class="if-website">${input(f, 'l_cat', 'Category', 'maxlength="40" placeholder="Project, club, portfolio, tool"')}</div>
         <div class="if-game">${input(f, 'l_players', 'Number of players', 'maxlength="40" placeholder="2 to 16"')}</div>
       </div>
       ${area(f, 'l_desc', 'Description', 'rows="3" maxlength="400" placeholder="Describe what it does and who it is for."', 'Up to 400 characters')}
-      <div class="if-website form">
-        ${input(f, 'l_ext_url', 'Other address (optional)', 'maxlength="300" inputmode="url" placeholder="https://example.org/project"', 'HTTPS only. Leave empty to link to your rental address. No IP addresses or platform links except student sites.')}
-      </div>
       <div class="if-game form">
         <div class="pair">${input(f, 'l_systems', 'Supported systems', 'maxlength="60" placeholder="Windows, Linux, Android"')}${input(f, 'l_server', 'Server address (optional)', 'maxlength="200" placeholder="game.example.org:25565"', 'Optional multiplayer server address')}</div>
         ${area(f, 'l_how', 'How to run the game', 'rows="3" maxlength="1500" placeholder="1. Download and extract the archive. 2. Start the program. 3. Enter the server address."', 'Required. Shown next to the download.')}
       </div>
       ${input(f, 'l_repo', 'Source code (optional)', 'maxlength="300" inputmode="url" placeholder="https://github.com/you/project"', 'Shown as a link in the details')}
-      <div class="pair">
-        <label class="field">Poster image${had?.has_poster ? ' (leave empty to keep the present one)' : ''}<input type="file" name="l_poster" accept="image/png,image/jpeg,image/webp"><small>PNG, JPG or WebP, 16:9, up to 2 MB</small></label>
-        ${rentals.listings.files ? `<div class="if-game"><label class="field">Game files${had?.files.length ? ' (replaces the present ones after scan)' : ''}<input type="file" name="l_files" multiple accept="${ALLOWED_EXTENSIONS.join(',')}"><small>Up to ${MAX_FILES} files (${esc(exts)}), ${FILES_MB} MB in total. Scanned for viruses before publication.</small></label></div>` : ''}
-      </div>
       ${v ? `<div class="addr">Author: <b data-maker>${esc(await rentals.listings.maker(v.sub))}</b><br>Taken from your Crispr One profile.</div>` : ''}
       <div class="acts"><button type="button" class="btn sm nojs-hide" data-preview="${kind}">Preview listing</button></div>
       <p class="fine">All entries are shown in the listing. The listing is visible at once; game files are scanned for viruses first. ${SAFETY_NOTE}</p>
+      <dialog id="crop-dlg" class="crop-dlg" aria-labelledby="crop-t"><div class="crop-wrap">
+        <div class="crop-head"><h2 id="crop-t">Adjust poster (16:9)</h2><button class="x" type="button" data-crop-cancel aria-label="Close">✕</button></div>
+        <p class="fine" style="margin:0">Drag the image to position it and use the slider to zoom.</p>
+        <div class="crop-stage" data-crop-stage><img data-crop-img alt="Crop preview" draggable="false"><div class="crop-grid" aria-hidden="true"></div></div>
+        <label class="crop-zoom"><span>Zoom</span><input type="range" min="1" max="3" step="0.01" value="1" data-crop-zoom><span data-crop-zoom-v>1.0×</span></label>
+        <div class="acts" style="justify-content:flex-end"><button type="button" class="btn sm" data-crop-reset>Reset</button><button type="button" class="btn sm" data-crop-cancel>Cancel</button><button type="button" class="btn pri sm" data-crop-apply>Use this crop</button></div>
+      </div></dialog>
       ${dialog('lpv', '<span data-p="title"></span>', '<span data-p="maker"></span>', '<img data-p="poster" alt="" hidden>', `<div class="warnb">Preview of your listing. This is how others will see it.</div><p data-p="desc" style="white-space:pre-line"></p><dl class="inf" data-p="rows"></dl><div data-p="howbox" hidden><h3>How to run</h3><p data-p="how" style="white-space:pre-line"></p></div>`)}
     </div>`;
   };

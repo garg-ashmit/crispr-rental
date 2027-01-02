@@ -243,15 +243,243 @@ pollBusy();
 
 // One press is enough; also keep scroll position across /rentals action posts.
 document.addEventListener('submit', (e) => {
-  if (e.target.dataset.sent) {
+  const form = e.target;
+  if (form.dataset.sent) {
     e.preventDefault();
     return;
   }
-  if (location.pathname === '/rentals' && e.target.method?.toLowerCase() === 'post') {
+  const dropzones = $$('.dropzone[data-drop]', form);
+  const hasNewFiles = dropzones.some((dz) => $('input[type="file"]', dz)?.files?.length);
+  if (hasNewFiles && window.XMLHttpRequest) {
+    e.preventDefault();
+    form.dataset.sent = '1';
+    const rings = dropzones.filter((dz) => $('input[type="file"]', dz)?.files?.length).map((dz) => $('[data-dz-ring]', dz)).filter(Boolean);
+    for (const r of rings) setRing(r, 0, 'uploading');
+    const xhr = new XMLHttpRequest();
+    xhr.open(form.method || 'POST', form.action || location.href, true);
+    xhr.upload.onprogress = (ev) => {
+      if (!ev.lengthComputable) return;
+      const pct = Math.min(99, Math.round((ev.loaded / ev.total) * 100));
+      for (const r of rings) setRing(r, pct, 'uploading');
+    };
+    xhr.onload = () => {
+      if (xhr.status >= 200 && xhr.status < 300) {
+        for (const r of rings) setRing(r, 100, 'done');
+        if (xhr.responseURL && xhr.responseURL !== location.href) {
+          setTimeout(() => { location.href = xhr.responseURL; }, 220);
+          return;
+        }
+        location.reload();
+        return;
+      }
+      for (const r of rings) setRing(r, 0, 'err');
+      delete form.dataset.sent;
+      if (xhr.responseText && xhr.getResponseHeader('content-type')?.includes('text/html')) {
+        const doc = new DOMParser().parseFromString(xhr.responseText, 'text/html');
+        const nextMain = $('main', doc);
+        const curMain = $('main');
+        if (nextMain && curMain) {
+          curMain.innerHTML = nextMain.innerHTML;
+          initDropzones();
+          $('[role="alert"]', curMain)?.scrollIntoView({ behavior: 'smooth', block: 'center' });
+        }
+      }
+    };
+    xhr.onerror = () => {
+      for (const r of rings) setRing(r, 0, 'err');
+      delete form.dataset.sent;
+    };
+    xhr.send(new FormData(form));
+    return;
+  }
+  if (location.pathname === '/rentals' && form.method?.toLowerCase() === 'post') {
     store.set('crispr_scroll', String(window.scrollY));
   }
-  e.target.dataset.sent = '1';
-  setTimeout(() => { delete e.target.dataset.sent; }, 8000);
+  form.dataset.sent = '1';
+  setTimeout(() => { delete form.dataset.sent; }, 8000);
 });
+
+const RING_LEN = 113.1;
+function setRing(ring, pct, state) {
+  if (!ring) return;
+  ring.dataset.state = state;
+  const fg = $('.fg', ring);
+  const label = $('[data-dz-pct]', ring);
+  const p = Math.max(0, Math.min(100, Math.round(pct)));
+  if (fg) fg.style.strokeDashoffset = String(RING_LEN * (1 - p / 100));
+  if (label) label.textContent = state === 'err' ? '!' : `${p}%`;
+}
+
+// Interactive poster cropper (16:9) + drag-and-drop file boxes with progress ring.
+function initDropzones() {
+  const cropDlg = $('#crop-dlg');
+  const cropStage = cropDlg && $('[data-crop-stage]', cropDlg);
+  const cropImg = cropDlg && $('[data-crop-img]', cropDlg);
+  const cropZoom = cropDlg && $('[data-crop-zoom]', cropDlg);
+  const cropZoomV = cropDlg && $('[data-crop-zoom-v]', cropDlg);
+  let cropState = null;
+
+  const closeCrop = () => {
+    if (cropState?.url) URL.revokeObjectURL(cropState.url);
+    cropState = null;
+    if (cropDlg?.open) cropDlg.close();
+  };
+  const renderCrop = () => {
+    if (!cropState || !cropImg) return;
+    const { baseScale, zoom, dx, dy } = cropState;
+    const s = baseScale * zoom;
+    const sw = cropStage.clientWidth || 500;
+    const sh = cropStage.clientHeight || 281;
+    const maxX = Math.max(0, (cropState.nw * s - sw) / 2);
+    const maxY = Math.max(0, (cropState.nh * s - sh) / 2);
+    cropState.dx = Math.max(-maxX, Math.min(maxX, dx));
+    cropState.dy = Math.max(-maxY, Math.min(maxY, dy));
+    cropImg.style.transform = `translate(-50%, -50%) translate(${cropState.dx}px, ${cropState.dy}px) scale(${s})`;
+    if (cropZoomV) cropZoomV.textContent = `${zoom.toFixed(1)}×`;
+  };
+  const openCrop = (file, dz, input) => {
+    if (!cropDlg || !cropImg || !cropStage) return false;
+    const url = URL.createObjectURL(file);
+    cropImg.onload = () => {
+      cropDlg.showModal();
+      const sw = cropStage.clientWidth || 500;
+      const sh = cropStage.clientHeight || 281;
+      const baseScale = Math.max(sw / cropImg.naturalWidth, sh / cropImg.naturalHeight);
+      cropState = { file, dz, input, url, nw: cropImg.naturalWidth, nh: cropImg.naturalHeight, baseScale, zoom: 1, dx: 0, dy: 0 };
+      if (cropZoom) cropZoom.value = '1';
+      renderCrop();
+    };
+    cropImg.onerror = () => { URL.revokeObjectURL(url); };
+    cropImg.src = url;
+    return true;
+  };
+  if (cropDlg && !cropDlg.dataset.bound) {
+    cropDlg.dataset.bound = '1';
+    let drag = null;
+    cropStage.addEventListener('pointerdown', (e) => {
+      if (!cropState) return;
+      drag = { x: e.clientX, y: e.clientY, dx: cropState.dx, dy: cropState.dy };
+      cropStage.setPointerCapture(e.pointerId);
+    });
+    cropStage.addEventListener('pointermove', (e) => {
+      if (!drag || !cropState) return;
+      cropState.dx = drag.dx + (e.clientX - drag.x);
+      cropState.dy = drag.dy + (e.clientY - drag.y);
+      renderCrop();
+    });
+    const endDrag = () => { drag = null; };
+    cropStage.addEventListener('pointerup', endDrag);
+    cropStage.addEventListener('pointercancel', endDrag);
+    cropZoom.addEventListener('input', () => {
+      if (!cropState) return;
+      cropState.zoom = Number(cropZoom.value) || 1;
+      renderCrop();
+    });
+    $('[data-crop-reset]', cropDlg)?.addEventListener('click', () => {
+      if (!cropState) return;
+      cropState.zoom = 1; cropState.dx = 0; cropState.dy = 0;
+      if (cropZoom) cropZoom.value = '1';
+      renderCrop();
+    });
+    for (const btn of $$('[data-crop-cancel]', cropDlg)) btn.addEventListener('click', closeCrop);
+    $('[data-crop-apply]', cropDlg)?.addEventListener('click', () => {
+      if (!cropState) return;
+      const { dz, input, nw, nh, baseScale, zoom, dx, dy } = cropState;
+      const sw = cropStage.clientWidth || 500;
+      const sh = cropStage.clientHeight || 281;
+      const s = baseScale * zoom;
+      const cw = 960;
+      const ch = 540;
+      const canvas = document.createElement('canvas');
+      canvas.width = cw;
+      canvas.height = ch;
+      const ctx = canvas.getContext('2d');
+      const srcW = sw / s;
+      const srcH = sh / s;
+      const srcX = (nw - srcW) / 2 - dx / s;
+      const srcY = (nh - srcH) / 2 - dy / s;
+      ctx.drawImage(cropImg, Math.max(0, srcX), Math.max(0, srcY), Math.min(nw, srcW), Math.min(nh, srcH), 0, 0, cw, ch);
+      const outType = 'image/webp';
+      canvas.toBlob((blob) => {
+        if (!blob) { closeCrop(); return; }
+        const cropped = new File([blob], 'poster.webp', { type: outType });
+        try {
+          const dt = new DataTransfer();
+          dt.items.add(cropped);
+          input.files = dt.files;
+        } catch { /* fallback keeps original */ }
+        const thumb = $('[data-dz-thumb]', dz);
+        const icon = $('[data-dz-icon]', dz);
+        const nameEl = $('[data-dz-name]', dz);
+        if (thumb) {
+          const img = $('img', thumb);
+          if (img) img.src = URL.createObjectURL(cropped);
+          thumb.hidden = false;
+        }
+        if (icon) icon.hidden = true;
+        if (nameEl) nameEl.textContent = `poster.webp (${Math.round(cropped.size / 1024)} KB, cropped 16:9)`;
+        setRing($('[data-dz-ring]', dz), 100, 'done');
+        closeCrop();
+      }, outType, 0.86);
+    });
+  }
+
+  for (const dz of $$('.dropzone[data-drop]')) {
+    if (dz.dataset.bound) continue;
+    dz.dataset.bound = '1';
+    const kind = dz.dataset.drop;
+    const input = $('input[type="file"]', dz);
+    const pick = $('[data-dz-pick]', dz);
+    const nameEl = $('[data-dz-name]', dz);
+    const ring = $('[data-dz-ring]', dz);
+    if (!input) continue;
+
+    pick?.addEventListener('click', () => input.click());
+    dz.addEventListener('click', (e) => {
+      if (e.target === dz || e.target.closest('.dz-body, .dz-icon, .dz-thumb')) input.click();
+    });
+    const handleFiles = (fileList) => {
+      if (!fileList?.length) return;
+      if (kind === 'poster') {
+        const f = fileList[0];
+        if (!['image/png', 'image/jpeg', 'image/webp'].includes(f.type)) {
+          if (nameEl) nameEl.textContent = 'Only PNG, JPG or WebP images are allowed.';
+          setRing(ring, 0, 'err');
+          return;
+        }
+        if (f.size > 2 * 1024 * 1024) {
+          if (nameEl) nameEl.textContent = 'Poster must be 2 MB or smaller.';
+          setRing(ring, 0, 'err');
+          return;
+        }
+        if (!openCrop(f, dz, input)) {
+          if (nameEl) nameEl.textContent = `${f.name} (${Math.round(f.size / 1024)} KB)`;
+          setRing(ring, 100, 'done');
+        }
+      } else {
+        const total = [...fileList].reduce((a, f) => a + f.size, 0);
+        const names = [...fileList].map((f) => f.name).join(', ');
+        if (nameEl) nameEl.textContent = `${names} (${(total / (1024 * 1024)).toFixed(1)} MB ready)`;
+        setRing(ring, 100, 'done');
+      }
+    };
+    input.addEventListener('change', () => handleFiles(input.files));
+    for (const ev of ['dragenter', 'dragover']) dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.add('drag'); });
+    for (const ev of ['dragleave', 'drop']) dz.addEventListener(ev, (e) => { e.preventDefault(); dz.classList.remove('drag'); });
+    dz.addEventListener('drop', (e) => {
+      const files = e.dataTransfer?.files;
+      if (!files?.length) return;
+      if (kind === 'files') {
+        try {
+          const dt = new DataTransfer();
+          for (const f of files) dt.items.add(f);
+          input.files = dt.files;
+        } catch { /* ignore */ }
+      }
+      handleFiles(files);
+    });
+  }
+}
+initDropzones();
 for (const t of $$('.term')) t.scrollTop = t.scrollHeight;
 addEventListener('keydown', (e) => { if (e.key === 'Escape' && location.hash === '#menu') location.hash = '#'; });
