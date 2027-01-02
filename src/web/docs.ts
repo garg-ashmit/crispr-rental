@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import type { FastifyInstance } from 'fastify';
+import { ALLOWED_EXTENSIONS, FILES_MB, MAX_FILES } from '../rentals/listings.js';
 import { type PageDeps, plural, planSize, send, tokensPerWeek } from './common.js';
 import { ASSETS_DIR, esc, one, siteInfo } from './layout.js';
 
@@ -27,6 +28,7 @@ export function registerDocs(app: FastifyInstance, d: PageDeps): void {
     const values: Record<string, string> = {
       PLANS_HOSTING: table('hosting'), PLANS_LINUX: table('linux-instances'), MAX: esc(limits.maxActivePerUser), KEEP: esc(rentals.k.s.stoppedKeepDays), SITE_SLEEP: time(d.siteSleepMinutes), LINUX_SLEEP: time(d.linuxSleepMinutes),
       DOMAIN: esc(rentals.k.s.appsDomain), REPO: esc(site.repoUrl), AUTHOR: esc(site.createdBy), HELP: one('/help'),
+      FILES_MB: String(FILES_MB), MAX_FILES: String(MAX_FILES), FILE_EXTS: esc(ALLOWED_EXTENSIONS.join(', ')),
     };
     const body = TEXT.replace(/<!--if:(\w+)-->([^]*?)<!--end-->/g, (_m, name: string, text: string) => (on[name] ? text : '')).replace(/%%(\w+)%%/g, (_m, name: string) => values[name] ?? '');
     return send(reply, { title: 'Documentation', viewer: req.viewer, active: 'docs', body });

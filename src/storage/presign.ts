@@ -28,7 +28,10 @@ export function presignGet(s: S3Settings, bucket: string, key: string, o: { seco
     ['X-Amz-Expires', String(Math.min(o.seconds ?? MAX_LINK_SECONDS, MAX_LINK_SECONDS))],
     ['X-Amz-SignedHeaders', 'host'],
   ];
-  if (o.filename) params.push(['response-content-disposition', `attachment; filename="${o.filename.replace(/[^A-Za-z0-9._-]/g, '_')}"`]);
+  if (o.filename) {
+    params.push(['response-content-disposition', `attachment; filename="${o.filename.replace(/[^A-Za-z0-9._-]/g, '_')}"`]);
+    params.push(['response-content-type', 'application/octet-stream']);
+  }
   const query = params.map(([k, v]) => [enc(k), enc(v)] as const).sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0)).map(([k, v]) => `${k}=${v}`).join('&');
   const canonical = ['GET', path, query, `host:${host}\n`, 'host', 'UNSIGNED-PAYLOAD'].join('\n');
   const toSign = ['AWS4-HMAC-SHA256', stamp, scope, createHash('sha256').update(canonical).digest('hex')].join('\n');

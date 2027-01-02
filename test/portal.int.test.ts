@@ -100,7 +100,7 @@ suite('for other apps, documentation and the game server', () => {
 
     it('lets moderators see all listings in the portal and take one down', async () => {
       const r = await w.up(STUDENT, 'host-small', SITE('listed'));
-      const v = await w.rentals.listings.save(STUDENT.sub, r, { title: 'T1', description: 'Some description', category: '', players: '', systems: '', how_to_run: '', source_url: '' }, { poster: Buffer.from('x') });
+      const v = await w.rentals.listings.save(STUDENT.sub, r, { kind: 'website', title: 'T1', description: 'Some description', category: '', players: '', systems: '', how_to_run: '', source_url: '', external_url: '', server_address: '' }, { poster: Buffer.from('x') });
       const mod = await token({ roles: ['moderator'], acr: MFA }, undefined, OTHER.sub);
       expect((await call('GET', '/v1/moderation/listings', mod)).json().items).toEqual([expect.objectContaining({ id: v, type: 'listing', title: 'T1', address: 'https://listed.apps.example.org' })]);
       expect((await call('POST', `/v1/moderation/listings/${v}`, mod, { decision: 'approve' })).statusCode).toBe(400);

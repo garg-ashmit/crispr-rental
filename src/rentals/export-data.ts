@@ -20,7 +20,7 @@ export async function exportPerson(rentals: Rentals, sub: string, publicUrl: str
     q(`SELECT x.id, x.rental_id, x.bytes, x.finished_at, x.object_key, r.label FROM rental_exports x JOIN rentals r ON r.id = x.rental_id WHERE r.owner_sub = $1 AND x.state = 'ready' AND x.finished_at > $2`, new Date(now().getTime() - 7 * 86_400_000)),
     q('SELECT q.backend, q.label AS name, p.name AS plan, q.state, q.created_at FROM queue_entries q LEFT JOIN plans p ON p.id = q.plan_id WHERE q.owner_sub = $1 ORDER BY q.seq DESC LIMIT 500'),
     q(`SELECT CASE WHEN scope LIKE 'free:%' THEN 'free' ELSE substr(scope, 8) END AS counts_for, week_start, seconds::int AS seconds FROM running_hours WHERE owner_sub = $1 ORDER BY week_start DESC LIMIT 500`),
-    q(`SELECT l.kind, l.rental_id, v.title, v.description, v.category, v.players, v.systems, v.how_to_run, v.source_url, v.state, v.reason, v.created_at, v.decided_at,
+    q(`SELECT l.kind, l.rental_id, v.title, v.description, v.category, v.players, v.systems, v.how_to_run, v.source_url, v.external_url, v.server_address, v.state, v.reason, v.created_at, v.decided_at,
               (SELECT json_agg(json_build_object('name', f.name, 'bytes', f.bytes)) FROM listing_files f WHERE f.version_id = v.id) AS files
          FROM listing_versions v JOIN listings l ON l.id = v.listing_id WHERE l.owner_sub = $1 ORDER BY v.seq DESC LIMIT 500`),
     q('SELECT target, category, detail, state, created_at FROM abuse_reports WHERE reporter_sub = $1 ORDER BY created_at DESC LIMIT 500'),

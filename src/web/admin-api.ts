@@ -94,7 +94,8 @@ export function registerAdminApi(app: FastifyInstance, d: { rentals: Rentals; oi
     return {
       items: (await rentals.listings.listed()).map((v) => ({
         id: v.id, type: 'listing', kind: v.kind, title: v.title, maker: v.maker, description: v.description, category: v.category, players: v.players, systems: v.systems, how_to_run: v.how_to_run, source_url: v.source_url,
-        address: `https://${v.label}`, files: v.files.map((f) => ({ name: f.name, bytes: f.bytes })), created_at: v.decided_at ?? v.created_at, path: v.kind === 'game' ? '/games' : '/hosting',
+        external_url: v.external_url, server_address: v.server_address,
+        address: v.external_url || `https://${v.label}`, files: v.files.map((f) => ({ name: f.name, bytes: f.bytes })), created_at: v.decided_at ?? v.created_at, path: v.kind === 'game' ? '/games' : '/hosting',
       })),
     };
   });

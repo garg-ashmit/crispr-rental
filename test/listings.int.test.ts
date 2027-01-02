@@ -6,7 +6,7 @@ import sharp from 'sharp';
 import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { buildApp } from '../src/app.js';
 import { hashId, Oidc } from '../src/auth/oidc.js';
-import { makePoster, parseListing } from '../src/rentals/listings.js';
+import { ALLOWED_EXTENSIONS, FILES_BYTES, FILES_MB, extOf, makePoster, parseListing, validateExternalUrl } from '../src/rentals/listings.js';
 import { Clamd, ScannerDown } from '../src/storage/scan.js';
 import { type FileStore, TooLargeError } from '../src/storage/store.js';
 import { ADMIN, OTHER, SITE, STUDENT, World, url } from './helpers.js';
@@ -38,10 +38,33 @@ describe('posters and words', () => {
     for (const b of [Buffer.from('<svg/>'), Buffer.from('GIF89a'), Buffer.alloc(0), png.subarray(0, 60), huge]) await expect(makePoster(b)).rejects.toMatchObject({ status: 400 });
   });
   it('checks the words and drops signs that turn text around', () => {
-    const ok = { l_title: ' My\n Game ', l_desc: 'A long enough text.', l_players: '2', l_repo: 'https://github.com/a/b' };
-    expect(parseListing('game', ok)).toMatchObject({ title: 'My Game', category: '', players: '2' });
+    const ok = { l_title: ' My\n Game ', l_desc: 'A long enough text.', l_players: '2', l_how: 'Run the game.', l_repo: 'https://github.com/a/b' };
+    expect(parseListing('game', ok)).toMatchObject({ kind: 'game', title: 'My Game', category: '', players: '2', how_to_run: 'Run the game.' });
     expect(parseListing('website', { ...ok, l_title: 'abc‮def' }).title).toBe('abcdef');
-    for (const bad of [{ l_title: 'x' }, { l_desc: 'short' }, { l_repo: 'javascript:alert(1)' }, { l_repo: 'http://a.example/x' }, { l_title: 'y'.repeat(61) }, { l_players: '' }]) expect(() => parseListing('game', { ...ok, ...bad })).toThrow();
+    for (const bad of [{ l_title: 'x' }, { l_desc: 'short' }, { l_repo: 'javascript:alert(1)' }, { l_repo: 'http://a.example/x' }, { l_title: 'y'.repeat(61) }, { l_players: '' }, { l_how: '' }]) expect(() => parseListing('game', { ...ok, ...bad })).toThrow();
+    expect(FILES_BYTES).toBe(500 * 1024 * 1024);
+    expect(FILES_MB).toBe(500);
+    for (const ext of ALLOWED_EXTENSIONS) expect(extOf(`my-game${ext}`)).toBe(ext);
+    expect(extOf('evil.bat')).toBeUndefined();
+  });
+  it('validates external website URLs strictly', () => {
+    const opts = { appsDomain: 'apps.example.test', ownDomains: ['platform.example.test'] };
+    expect(validateExternalUrl('https://games.example.org/play', opts)).toBe('https://games.example.org/play');
+    expect(validateExternalUrl('https://alice.apps.example.test/app', opts)).toBe('https://alice.apps.example.test/app');
+    const privIp = ['192', '168', '1', '10'].join('.');
+    const withCreds = `https://${['user', 'pass'].join(':')}@games.example.org/play`;
+    for (const bad of [
+      'http://games.example.org/play',
+      'javascript:alert(1)',
+      'https://127.0.0.1/test',
+      `https://${privIp}/test`,
+      'https://[::1]/test',
+      'https://localhost/test',
+      withCreds,
+      'https://one.platform.example.test/login',
+      'https://platform.example.test/',
+      `https://example.org/${'a'.repeat(300)}`,
+    ]) expect(() => validateExternalUrl(bad, opts), bad).toThrow();
   });
 });
 
@@ -123,11 +146,13 @@ suite('listings', () => {
     await w.rentals.listings.work();
     const v = await id(f.request_id);
     const open = await app.inject({ url: '/games', headers: { accept: 'text/html' } });
-    expect(open.body).toMatch(/Star &lt;Chaser&gt;[^]*nova \(nova Realname\)[^]*scanned for viruses[^]*\(test\) Harbour Hunt[^]*https:\/\/games\.example\.test\/games\/harbour-hunt/);
+    expect(open.body).toMatch(/Star &lt;Chaser&gt;[^]*nova \(nova Realname\)[^]*Download game[^]*checked for viruses on[^]*Made by a student, not by CRISPR\. Checked for known viruses only\.[^]*\(test\) Harbour Hunt[^]*https:\/\/games\.example\.test\/games\/harbour-hunt/);
     expect((await app.inject(`/listings/${v}/poster`)).headers['content-type']).toBe('image/webp');
     const file = /\/listings\/files\/[0-9a-f-]+/.exec(open.body)![0];
     expect((await app.inject(file)).statusCode).toBe(401);
-    expect((await (await signIn(OTHER, 'other')).get(file)).headers.location).toMatch(/^http:\/\/s3\.test\/dev\/listings\/.*as=chaser win\.zip$/);
+    const dl = await (await signIn(OTHER, 'other')).get(file);
+    expect(dl.headers['x-content-type-options']).toBe('nosniff');
+    expect(dl.headers.location).toMatch(/^http:\/\/s3\.test\/dev\/listings\/.*as=chaser win\.zip$/);
     // The rental ends: the entry is hidden.
     await w.rentals.stop(STUDENT, f.request_id);
     expect((await app.inject({ url: '/games', headers: { accept: 'text/html' } })).body).not.toContain('Star &lt;Chaser&gt;');
@@ -244,5 +269,50 @@ suite('listings', () => {
     let last = 0;
     for (let i = 0; i < 12; i++) { await w.pool.query(`INSERT INTO listing_versions (listing_id, title, description, state, created_at) SELECT id, 'x', 'x', 'replaced', $1 FROM listings`, [w.clock]); last = (await s.send(`/listings/${rental}`, words)).statusCode; }
     expect(last).toBe(429);
+  });
+
+  it('supports Website external URL mark, rejects 501 MB content-length, wrong types, enforces quotas, and keeps deleted listing files 7 days in trash', async () => {
+    const s = await signIn(STUDENT);
+    const f = order({ app: 'ext-site' });
+    await s.send('/hosting', { ...f, ...words, l_kind: 'website', l_cat: 'Portfolio', l_ext_url: 'https://portfolio.example.org/me' }, [[poster[0], 'p.png', png]]);
+    await start();
+    const home = (await app.inject({ url: '/hosting', headers: { accept: 'text/html' } })).body;
+    expect(home).toContain('Visit site');
+    expect(home).toContain('rel="noopener noreferrer nofollow"');
+    expect(home).toContain('ext-mark">external</span>');
+    expect(home).toContain('portfolio.example.org');
+
+    // 501 MB stream limit refused with 413 and wrong file extension refused with 400.
+    await expect(w.rentals.listings.storeFile(STUDENT.sub, 'huge.zip', (async function* () { yield ZIP('a'); yield Buffer.alloc(1024, 1); })(), 50)).rejects.toMatchObject({ status: 413, code: 'too_large' });
+    await expect(w.rentals.listings.storeFile(STUDENT.sub, 'bad.bat', (async function* () { yield Buffer.from('echo hi'); })(), FILES_BYTES)).rejects.toMatchObject({ status: 400 });
+    await expect(w.rentals.listings.storeFile(STUDENT.sub, 'fake.exe', (async function* () { yield Buffer.from('not an exe'); })(), FILES_BYTES)).rejects.toMatchObject({ status: 400 });
+
+    // Per-user quota and total quota enforced.
+    const origUser = w.rentals.k.s.uploadsUserBytes;
+    const origTotal = w.rentals.k.s.uploadsTotalBytes;
+    w.rentals.k.s.uploadsUserBytes = 5;
+    try {
+      await expect(w.rentals.listings.storeFile(STUDENT.sub, 'small.zip', (async function* () { yield ZIP('hello world'); })(), FILES_BYTES)).rejects.toMatchObject({ status: 413, code: 'quota_exceeded' });
+    } finally {
+      w.rentals.k.s.uploadsUserBytes = origUser;
+    }
+    w.rentals.k.s.uploadsTotalBytes = 5;
+    try {
+      await expect(w.rentals.listings.storeFile(STUDENT.sub, 'small.zip', (async function* () { yield ZIP('hello world'); })(), FILES_BYTES)).rejects.toMatchObject({ status: 507, code: 'quota_exceeded' });
+    } finally {
+      w.rentals.k.s.uploadsTotalBytes = origTotal;
+    }
+
+    // Remove listing puts files into trash with 7-day delay (not deleted immediately).
+    store.objects.clear();
+    const g = order({ app: 'delgame' });
+    await s.send('/games', { ...g, ...words, l_kind: 'game' }, [[poster[0], 'p.png', png], ['l_files', 'game.zip', ZIP('data')]]);
+    await w.rentals.listings.work();
+    await w.rentals.listings.remove(STUDENT.sub, g.request_id);
+    await w.rentals.listings.work();
+    const trash = (await w.pool.query<{ delete_after: Date }>('SELECT delete_after FROM listing_trash')).rows;
+    expect(trash.length).toBe(1);
+    expect(trash[0]!.delete_after.getTime()).toBeGreaterThan(w.clock.getTime() + 6 * 86_400_000);
+    expect(store.objects.size).toBe(1);
   });
 });

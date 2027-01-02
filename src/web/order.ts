@@ -3,6 +3,7 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify';
 import { HttpProblem } from '../problem.js';
 import { ABUSE_CATEGORIES } from '../rentals/admin.js';
 import type { Kind, Plan } from '../rentals/service.js';
+import { FILES_BYTES, POSTER_BYTES } from '../rentals/listings.js';
 import type { BackendName } from '../config.js';
 import type { Load } from '../rentals/places.js';
 import { type PageDeps, type Viewer, body, checkCsrf, csrf, helpers, notice, planSize, planUse, plural, requireViewer, send, span, tokensPerWeek, user } from './common.js';
@@ -156,7 +157,7 @@ export function registerOrder(app: FastifyInstance, d: PageDeps): void {
   const PAGE = { website: hosting, game: games, linux } as const;
   for (const kind of Object.keys(PATH) as OrderKind[]) {
     app.get<{ Querystring: { git_url?: string; plan?: string } }>(PATH[kind], (req, reply) => PAGE[kind](req, reply, { git_url: String(req.query.git_url ?? '').slice(0, 500), plan: req.query.plan }));
-    app.post(PATH[kind], { bodyLimit: kind === 'linux' ? undefined : 220 * 1024 * 1024 }, async (req, reply) => {
+    app.post(PATH[kind], { bodyLimit: kind === 'linux' ? undefined : FILES_BYTES + POSTER_BYTES + 20 * 1024 * 1024 }, async (req, reply) => {
       const v = requireViewer(req);
       let form: FormData | undefined;
       let rental: { id: string; kind: string } | undefined;

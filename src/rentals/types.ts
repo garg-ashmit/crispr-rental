@@ -84,6 +84,11 @@ export interface Settings {
   weekTz: string;
   /** Student sites are at <name>.<appsDomain>; the same value as in hosting. */
   appsDomain: string;
+  /** Base domains belonging to this platform (e.g. crispr.homes). External website links may not point here except under appsDomain. */
+  ownDomains?: string[];
+  /** Listing upload storage quotas (defaults: 1 GiB per person, 40 GiB total). */
+  uploadsUserBytes?: number;
+  uploadsTotalBytes?: number;
   /** Hosting can follow a repository by itself. */
   autoUpdate: boolean;
 }

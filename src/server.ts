@@ -67,6 +67,8 @@ const rentals = new Rentals({
     tokenExemptRoles: config.tokenExemptRoles, limits: config.limits, expiringFraction: config.expiringFraction, graceFraction: config.graceFraction,
     provisionTimeoutSeconds: config.provisionTimeoutSeconds, rentalsPaused: config.rentalsPaused, stoppedKeepDays: config.stoppedKeepDays,
     failedKeepDays: config.failedKeepDays, autoExport: config.autoExport, restoreBackends: config.restoreBackends, usageKeepDays: config.usageKeepDays, envName: config.envName, appsDomain: config.appsDomain,
+    ownDomains: [...new Set([config.publicUrl, config.oidc.issuer].map((u) => { try { const h = new URL(u).hostname.toLowerCase(); const p = h.split('.'); return p.length >= 2 ? p.slice(-2).join('.') : h; } catch { return ''; } }).filter(Boolean))],
+    uploadsUserBytes: config.uploadsUserBytes, uploadsTotalBytes: config.uploadsTotalBytes,
     weekTz: config.weekTz, exportsBucket: config.s3?.exportsBucket ?? 'exports', autoUpdate: config.autoUpdate,
   },
 });

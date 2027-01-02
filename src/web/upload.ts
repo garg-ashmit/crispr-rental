@@ -1,6 +1,6 @@
 import type { FastifyRequest } from 'fastify';
 import { HttpProblem } from '../problem.js';
-import { FILES_BYTES, type Listings, MAX_FILES, POSTER_BYTES, type Stored, makePoster } from '../rentals/listings.js';
+import { FILES_BYTES, FILES_MB, type Listings, MAX_FILES, POSTER_BYTES, type Stored, makePoster } from '../rentals/listings.js';
 
 export interface FormData { fields: Record<string, string | string[]>; poster?: Buffer; files: Stored[] }
 
@@ -16,7 +16,7 @@ export async function readForm(req: FastifyRequest, listings: Listings, sub: str
     await ready(form);
     return form;
   }
-  if (Number(req.headers['content-length'] ?? 0) > FILES_BYTES + POSTER_BYTES + 1024 * 1024) throw new HttpProblem(413, 'too_large', 'The files are too large', 'Game files can have 200 MB in total.');
+  if (Number(req.headers['content-length'] ?? 0) > FILES_BYTES + POSTER_BYTES + 1024 * 1024) throw new HttpProblem(413, 'too_large', 'The files are too large', `Game files can have ${FILES_MB} MB in total.`);
   let failed: unknown;
   let called = false;
   let left = FILES_BYTES;
@@ -42,7 +42,7 @@ export async function readForm(req: FastifyRequest, listings: Listings, sub: str
       } else if (part.fieldname === 'l_files') {
         await first();
         if (form.files.length >= MAX_FILES) throw new HttpProblem(400, 'invalid_request', 'Too many files', `At most ${MAX_FILES} game files.`);
-        const f = await listings.storeFile(sub, part.filename, part.file as AsyncIterable<Buffer>, left);
+        const f = await listings.storeFile(sub, part.filename, part.file as AsyncIterable<Buffer>, left, FILES_BYTES - left);
         form.files.push(f);
         left -= f.bytes;
       } else part.file.resume();

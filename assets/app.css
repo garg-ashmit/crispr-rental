@@ -229,6 +229,8 @@ dialog{margin:auto 0 0;width:100vw;max-width:100vw;border-radius:16px 16px 0 0;m
 .seg input{position:absolute;opacity:0;width:1px;height:1px}
 .seg label:focus-within{outline:2px solid #3F8FC4;outline-offset:-2px}
 .oform:has(#src-git:checked) .if-image,.oform:has(#src-image:checked) .if-git{display:none}
+.lform:has(#lk-website:checked) .if-game,.lform:has(#lk-game:checked) .if-website{display:none}
+.ext-mark{display:inline-block;padding:1px 6px;border-radius:4px;background:#EEF2F2;color:#4B5555;font-size:11px;font-weight:600;letter-spacing:.02em;text-transform:uppercase;vertical-align:middle}
 .oform{display:flex;flex-direction:column;gap:28px;margin:0}
 .oform .blk+.blk,.oform>.blk+.order{margin-top:0}
 .oform .order>div>.blk+.blk{margin-top:28px}

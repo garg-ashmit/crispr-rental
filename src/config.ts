@@ -59,6 +59,8 @@ export interface Config {
   s3?: { endpoint: string; region: string; accessKey: string; secretKey: string; exportsBucket: string; forcePathStyle: boolean };
   /** Game files of listings: a bucket of our own, with a key that may write there. Together with the scanner, or not at all. */
   uploads?: { endpoint: string; region: string; accessKey: string; secretKey: string; bucket: string; forcePathStyle: boolean };
+  uploadsUserBytes?: number;
+  uploadsTotalBytes?: number;
   clamav?: { host: string; port: number };
   eventsQueue: string;
   links: [string, string][];
@@ -221,6 +223,8 @@ export function loadConfig(env: NodeJS.ProcessEnv = process.env): Config {
     uploads: env.S3_ENDPOINT && env.UPLOADS_S3_ACCESS_KEY
       ? { endpoint: env.S3_ENDPOINT, region: env.S3_REGION || 'garage', accessKey: env.UPLOADS_S3_ACCESS_KEY, secretKey: req(env, 'UPLOADS_S3_SECRET_KEY'), bucket: env.UPLOADS_S3_BUCKET || 'rental-uploads', forcePathStyle: bool(env.S3_FORCE_PATH_STYLE, true) }
       : undefined,
+    uploadsUserBytes: Math.max(1, num(env.UPLOADS_USER_GB, 1)) * 1024 ** 3,
+    uploadsTotalBytes: Math.max(1, num(env.UPLOADS_TOTAL_GB, 40)) * 1024 ** 3,
     clamav: env.CLAMAV_HOST ? { host: env.CLAMAV_HOST, port: num(env.CLAMAV_PORT, 3310) } : undefined,
     eventsQueue: env.AMQP_QUEUE ?? 'rental-service.events',
     links: links(env.PORTAL_LINKS),
