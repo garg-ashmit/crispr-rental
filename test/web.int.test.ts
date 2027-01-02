@@ -137,13 +137,13 @@ suite('web', () => {
     const page = (await s.get('/linux')).body;
     expect(page).toContain('value="kali" checked><span><b>Kali &lt;b&gt;</b><small>Own systems &amp; targets only.</small>');
     expect(page).toContain('.oform:has(#p-playground-free:checked) [data-os="fedora-44"]');
-    expect(page).toMatch(/7 hours per week, 5 GB storage[^]*20 hours per week, 10 GB storage/);
+    expect(page).toMatch(/7 hours per week, 5 GB storage[^]*20 hours, to be used within 7 days, 10 GB storage/);
     const f = { plan: 'playground-free', image: 'fedora-44', ssh_public_key: LINUX.ssh_public_key, request_id: randomUUID() };
     expect((await s.post('/linux', f)).body).toContain('Fedora 44 requires a larger plan.');
     await s.post('/linux', { ...f, image: 'kali' });
     await w.drain(); w.jump(6); await w.drain();
     const open = (await s.get(`/rentals?open=${f.request_id}`)).body;
-    expect(open).toContain('ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -p ');
+    expect(open).toContain('ssh -i ~/.ssh/id_ed25519 -o IdentitiesOnly=yes -o HostKeyAlias=crispr-');
     expect(open).toContain('data-said="SSH command copied"');
     expect(open).toContain('system started, Kali &lt;b&gt;');
     expect((await s.get('/linux')).body).toContain('Delete your free instance first');

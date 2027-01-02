@@ -135,7 +135,7 @@ export function bookable(r: Pick<Rental, 'max_periods' | 'periods_planned' | 'pe
 export async function updateRental(k: Core, c: Q, id: string, fields: Partial<Rental>): Promise<void> {
   const cols: Record<string, unknown> = { ...fields, updated_at: k.now() };
   // node-postgres would turn a JavaScript array into a PostgreSQL array; these two columns are jsonb.
-  for (const j of ['endpoints', 'stop_request', 'spec', 'update_info']) if (cols[j]) cols[j] = JSON.stringify(cols[j]);
+  for (const j of ['endpoints', 'stop_request', 'spec', 'update_info', 'resources']) if (cols[j]) cols[j] = JSON.stringify(cols[j]);
   const keys = Object.keys(cols);
   await c.query(`UPDATE rentals SET ${keys.map((key, i) => `${key} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...keys.map((key) => cols[key])]);
 }

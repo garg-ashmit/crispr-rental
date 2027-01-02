@@ -157,7 +157,7 @@ suite('for other apps, documentation and the game server', () => {
     it('takes numbers from the plans and leaves out what is not switched on', async () => {
       const on = await docs();
       expect(on).toMatch(/<td>Free \(websites only\)<\/td><td>¼ CPU, 128 MB memory<\/td><td>1 GB<\/td><td>Free<\/td>/);
-      expect(on).toMatch(/<td>Large<\/td><td>2 CPU, 2 GB memory<\/td><td>20 hours per week<\/td><td>8 tokens per week<\/td>/);
+      expect(on).toMatch(/<td>Large<\/td><td>2 CPU, 2 GB memory<\/td><td>20 hours, to be used within 7 days<\/td><td>8 tokens \(20 h\)<\/td>/);
       expect(on).toContain('restarted from the backup');
       expect(on).toContain('Download my data');
       expect(on).not.toMatch(/%%|<!--|Minecraft server|Inactivity:|pauses automatically|Attach the game files/);

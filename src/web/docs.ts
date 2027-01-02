@@ -15,7 +15,7 @@ export function registerDocs(app: FastifyInstance, d: PageDeps): void {
     const table = (backend: string) => {
       const list = plans.filter((p) => p.backend === backend && p.period === 'week');
       const linux = backend === 'linux-instances';
-      return `<div class="tw"><table><tr><th>Plan</th><th>CPU and memory</th><th>${linux ? 'Running time' : 'Storage'}</th><th>Price</th></tr>${list.map((p) => `<tr><td>${esc(p.name)}${!linux && !p.display_tokens_per_period ? ' (websites only)' : ''}</td><td>${esc(planSize(p))}</td><td>${linux ? (p.weekly_hours ? `${p.weekly_hours} hours${p.display_tokens_per_period ? ' total' : ' per week'}` : 'Not limited') : `${p.resources.storage_gib} GB`}</td><td>${linux && p.weekly_hours && p.display_tokens_per_period ? `${plural(p.display_tokens_per_period, 'token')} (${p.weekly_hours} h)` : tokensPerWeek(p.display_tokens_per_period)}</td></tr>`).join('')}</table></div>`;
+      return `<div class="tw"><table><tr><th>Plan</th><th>CPU and memory</th><th>${linux ? 'Running time' : 'Storage'}</th><th>Price</th></tr>${list.map((p) => `<tr><td>${esc(p.name)}${!linux && !p.display_tokens_per_period ? ' (websites only)' : ''}</td><td>${esc(planSize(p))}</td><td>${linux ? (p.weekly_hours ? `${p.weekly_hours} hours${p.display_tokens_per_period ? ', to be used within 7 days' : ' per week'}` : 'Not limited') : `${p.resources.storage_gib} GB`}</td><td>${linux && p.weekly_hours && p.display_tokens_per_period ? `${plural(p.display_tokens_per_period, 'token')} (${p.weekly_hours} h)` : tokensPerWeek(p.display_tokens_per_period)}</td></tr>`).join('')}</table></div>`;
     };
     const site = siteInfo();
     const copies = rentals.exports.on;

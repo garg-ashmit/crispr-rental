@@ -88,6 +88,32 @@ export class Billing {
     await this.call('release', r, h.units, key, () => this.k.ledger.release(h.holdId!, key)).catch(() => undefined);
   }
 
+  /** Hold, settle or release a one-off plan upgrade charge (recorded in ledger_calls under its own idempotency key prefix). */
+  async holdExtra(r: Pick<Rental, 'id' | 'owner_sub' | 'ledger_reason'>, units: number, keyPrefix: string, message: string): Promise<{ holdId: string | null; free: boolean }> {
+    if (units <= 0) return { holdId: null, free: true };
+    const key = `${keyPrefix}:hold`;
+    try {
+      const h = await this.call('hold', r, units, key, () => this.k.ledger.hold({
+        userId: r.owner_sub, reason: r.ledger_reason, quantity: units, reference: `rental:${r.id}`, idempotencyKey: key, message,
+      }));
+      return { holdId: h.holdId, free: false };
+    } catch (e) {
+      if (e instanceof LedgerError && e.code === 'exempt_role') return { holdId: null, free: true };
+      throw e;
+    }
+  }
+
+  async settleExtra(r: Pick<Rental, 'id' | 'owner_sub' | 'ledger_reason'>, holdId: string, units: number, keyPrefix: string): Promise<void> {
+    const key = `${keyPrefix}:settle`;
+    await this.call('settle', r, units, key, () => this.k.ledger.settle(holdId, key, units));
+  }
+
+  async releaseExtra(r: Pick<Rental, 'id' | 'owner_sub' | 'ledger_reason'>, holdId: string | null, units: number, keyPrefix: string): Promise<void> {
+    if (!holdId) return;
+    const key = `${keyPrefix}:release`;
+    await this.call('release', r, units, key, () => this.k.ledger.release(holdId, key)).catch(() => undefined);
+  }
+
   async start(c: Q, r: Rental, p: BillingPeriod, at: Date): Promise<Date> {
     const ends = new Date(at.getTime() + periodSeconds(r) * 1000);
     await c.query('UPDATE billing_periods SET started_at = $2, ends_at = $3, updated_at = $4 WHERE id = $1', [p.id, at, ends, this.k.now()]);

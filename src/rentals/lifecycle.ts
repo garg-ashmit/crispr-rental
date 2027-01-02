@@ -214,15 +214,15 @@ export class Lifecycle {
     await updateRental(this.k, c, r.id, { update_notified: about });
   }
 
-  /** Two notices, and move to Ended when hours are used up (files stay for 7 days). */
+  /** Two notices. Paid Linux rentals end when their hours are used up (files kept 7 days); free plans pause until Monday and delete nothing. */
   private async watchHours(c: pg.PoolClient, r: Rental): Promise<void> {
     const left = await this.hours.left(c, r);
     if (left === undefined) return;
     if (left <= 0) {
-      const msg = r.price_per_period > 0
-        ? `Your ${r.weekly_hours} hours are used up. Files are kept for ${this.k.s.stoppedKeepDays} days. Start a new session or switch plans to continue.`
-        : `Your weekly free hours are used up. Files are kept for ${this.k.s.stoppedKeepDays} days. Wait until Monday or move to a paid plan to continue.`;
-      return this.end(c, r, 'hours_used', msg);
+      if (r.price_per_period > 0) {
+        return this.end(c, r, 'hours_used', `Your ${r.weekly_hours} hours are used up. Files are kept for ${this.k.s.stoppedKeepDays} days. Start a new session or switch plans to continue.`);
+      }
+      return this.pause(c, r, 'hours').catch((e: unknown) => this.k.log.warn({ rental_id: r.id, err: (e as Error).message }, 'pause failed, will retry'));
     }
     const week = this.hours.week();
     const sent = r.hours_week?.getTime() === week.getTime() ? r.hours_notices : 0;

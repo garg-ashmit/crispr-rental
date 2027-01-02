@@ -596,8 +596,9 @@ export class Rentals {
 
   /**
    * Change a Linux rental's plan while keeping its container and files:
-   * - Running session: upgrades to a higher paid plan by paying the price difference (updates resources in place).
-   * - Stopped/ended session (incl. hours_used): starts a fresh paid session on the chosen plan (same or bigger) with fresh hours.
+   * - Running session: upgrades to a higher paid plan by holding the difference, resizing the backend, then settling.
+   * - Stopped/ended session (incl. hours_used): checks capacity, holds tokens, updates the backend, then starts a fresh paid session with fresh hours.
+   * Anything failing releases the hold and leaves the old plan untouched. The same request_id never charges twice.
    */
   async changePlan(u: User, id: string, planSlug: string, requestId: string): Promise<void> {
     if (!UUID.test(requestId)) throw new HttpProblem(400, 'invalid_request', 'Please reload the page and try again');
@@ -605,10 +606,15 @@ export class Rentals {
     if (plan.backend !== 'linux-instances' || plan.period !== 'week' || !plan.display_tokens_per_period) {
       throw new HttpProblem(400, 'invalid_request', 'Choose a paid Linux plan', 'You can move to any paid Linux plan and keep your files.');
     }
+    const owned = await this.owned(u, id);
+    if ((await this.exports.list(owned.id))[0]?.state === 'running') throw new HttpProblem(409, 'copy_running', 'The backup is being created', 'Please try again in a few minutes.');
     await tx(this.k.lockPool, async (c) => {
       await this.memberLock(c, u.sub);
       const r = await lockRental(c, id);
       if (!r || r.owner_sub !== u.sub) throw noRental();
+      // Double click / retry with the same request_id never charges or changes twice.
+      const done = await c.query(`SELECT 1 FROM audit_log WHERE rental_id = $1 AND action = 'plan_changed' AND detail->>'request_id' = $2`, [id, requestId]);
+      if (done.rowCount) return;
       if (r.kind !== 'linux' || r.state === 'deleted' || r.delete_requested) throw new HttpProblem(409, 'not_offered', 'Plan cannot be changed for this rental');
       if (r.admin_locked) throw new HttpProblem(403, 'locked', 'Stopped by an administrator', 'Please contact the club. Your data is kept meanwhile.');
       const live = LIVE_STATES.includes(r.state);
@@ -619,7 +625,7 @@ export class Rentals {
       if (r.spec.image && plan.excluded_images.includes(String(r.spec.image))) {
         throw new HttpProblem(400, 'invalid_request', 'System not offered on this plan', 'Choose another plan for this operating system.');
       }
-      // Resource limit check using only the delta for live rentals (or full size for stopped ones).
+      // Resource limit check using the new plan's resources in place of this rental's old ones.
       const limits = await this.limits(c);
       const t = (await c.query<{ cpu: number; mem: number; disk: number }>(
         `SELECT coalesce(sum((res.v->>'cpu_millicores')::int) FILTER (WHERE r.state = ANY($2) AND r.id <> $3), 0)::int AS cpu,
@@ -636,52 +642,73 @@ export class Rentals {
       }
       const exempt = this.isExempt(u);
       const chargeUnits = live ? Math.max(0, plan.units_per_period - r.units_per_period) : plan.units_per_period;
-      if (!exempt && chargeUnits > 0) {
-        const payCost = live ? Math.max(0, plan.display_tokens_per_period - r.price_per_period) : plan.display_tokens_per_period;
-        const s = await this.k.ledger.summary(u.sub).catch(() => undefined);
-        if (s && !s.exempt && s.balance < payCost) {
-          throw new HttpProblem(409, 'insufficient_funds', 'Not enough tokens', `This change costs ${payCost} tokens, and you have ${s.balance} available.`);
-        }
-        await this.k.ledger.spend({
-          userId: u.sub, reason: plan.ledger_reason, quantity: chargeUnits,
-          reference: `rental:${id}:plan:${requestId}`, idempotencyKey: `rental:${id}:plan:${requestId}`,
-        }).catch((e: unknown) => { throw e instanceof LedgerError ? ledgerProblem(e) : e; });
-      }
       const now = this.k.now();
+      const target = { id, owner_sub: u.sub, ledger_reason: plan.ledger_reason };
+      const putPlan = () => this.k.backends[r.backend].put(id, { owner_sub: r.owner_sub, plan: plan.resources, spec: r.spec });
+      const putProblem = (e: unknown) => (e instanceof BackendError ? backendProblem(e) : new HttpProblem(503, 'backend_unavailable', 'Could not resize right now', (e as Error).message || 'Please try again in a moment.'));
+      const revertPlan = () => this.k.backends[r.backend].put(id, { owner_sub: r.owner_sub, plan: r.resources, spec: r.spec }).catch(() => undefined);
+
       if (!live) {
-        // Fresh paid session on the same container: reset paid hours bucket and start it back up with existing data.
-        await this.hours.reset(c, id);
-        await this.takePlace(c, u.sub, r.backend, false, { paidAlready: true });
-        await updateRental(this.k, c, id, {
-          plan_id: plan.id, plan_name: plan.name, plan_slug: plan.slug, resources: plan.resources,
-          price_per_period: plan.display_tokens_per_period, units_per_period: plan.units_per_period,
-          weekly_hours: plan.weekly_hours, token_exempt: exempt,
-        });
-        const updated = (await lockRental(c, id))!;
-        const n = ((await this.billing.current(c, id))?.n ?? 0) + 1;
-        const ends = new Date(now.getTime() + PERIOD_SECONDS.week * 1000);
-        await c.query(
-          `INSERT INTO billing_periods (rental_id, n, started_at, ends_at, units, quantity, state, idempotency_key)
-           VALUES ($1, $2, $3, $4, $5, $5, 'settled', $6)`,
-          [id, n, now, ends, plan.units_per_period, `rental:${id}:plan:${requestId}`]);
-        await setState(this.k, c, updated, 'requested', 'plan_changed', {
-          pending_op: r.started_at ? 'resume' : 'create', periods_planned: r.periods_used + 1,
-          provision_started_at: now, next_check_at: now, delete_after: null, stop_reason: null, stopped_by: null,
-          stopped_at: null, stop_requested_at: null, stop_request: null, message: 'Starting on the new plan with your files.',
-        });
-        // Push updated resources to the backend in place (best-effort; reconcile/start handles retry if busy).
-        await this.k.backends[r.backend].put(id, { owner_sub: r.owner_sub, plan: plan.resources, spec: r.spec }).catch(() => undefined);
+        // 1. Check capacity and claim a place BEFORE holding any tokens.
+        await this.takePlace(c, u.sub, r.backend, false);
+        // 2. Hold tokens for the new period (exempt roles return free: true with no ledger call).
+        const nextN = ((await this.billing.current(c, id))?.n ?? 0) + 1;
+        const who = { ...target, units_per_period: chargeUnits, token_exempt: exempt, period: plan.period, plan_name: `Linux, ${plan.name}` };
+        const h = await this.billing.hold(who, nextN).catch((e: unknown) => { throw e instanceof LedgerError ? ledgerProblem(e) : e; });
+        // 3. Resize the machine BEFORE writing the new plan or resetting hours. Never ignore put() failure.
+        try {
+          await putPlan();
+        } catch (e) {
+          await this.billing.abandon(who, h);
+          throw putProblem(e);
+        }
+        // 4. Commit rental update, fresh hours, and held period (lifecycle settles once running, or releases on failure).
+        try {
+          await this.hours.reset(c, id);
+          await updateRental(this.k, c, id, {
+            plan_id: plan.id, resources: plan.resources,
+            price_per_period: plan.display_tokens_per_period, units_per_period: plan.units_per_period,
+            weekly_hours: plan.weekly_hours, token_exempt: h.free,
+          });
+          const updated = (await lockRental(c, id))!;
+          await this.billing.store(c, id, h);
+          await setState(this.k, c, updated, 'requested', 'plan_changed', {
+            pending_op: r.started_at ? 'resume' : 'create', periods_planned: r.periods_used + 1,
+            provision_started_at: now, next_check_at: now, delete_after: null, stop_reason: null, stopped_by: null,
+            stopped_at: null, stop_requested_at: null, stop_request: null, message: 'Starting on the new plan with your files.',
+          });
+          await audit(this.k, c, u.sub, 'plan_changed', id, { request_id: requestId, plan: plan.slug, live, chargeUnits, exempt: h.free });
+        } catch (e) {
+          await revertPlan();
+          await this.billing.abandon(who, h);
+          throw e;
+        }
       } else {
-        await this.k.backends[r.backend].put(id, { owner_sub: r.owner_sub, plan: plan.resources, spec: r.spec }).catch((e: unknown) => {
-          throw new HttpProblem(503, 'backend_unavailable', 'Could not resize right now', (e as Error).message || 'Please try again in a moment.');
-        });
+        // Live upgrade: HOLD difference -> resize backend -> SETTLE. Anything fails -> RELEASE + keep old plan.
+        const keyPrefix = `rental:${id}:plan:${requestId}`;
+        const h = exempt || chargeUnits <= 0
+          ? { holdId: null, free: true }
+          : await this.billing.holdExtra(target, chargeUnits, keyPrefix, `Upgrade to Linux ${plan.name}`).catch((e: unknown) => { throw e instanceof LedgerError ? ledgerProblem(e) : e; });
+        try {
+          await putPlan();
+        } catch (e) {
+          await this.billing.releaseExtra(target, h.holdId, chargeUnits, keyPrefix);
+          throw putProblem(e);
+        }
+        try {
+          if (h.holdId) await this.billing.settleExtra(target, h.holdId, chargeUnits, keyPrefix);
+        } catch (e) {
+          await revertPlan();
+          await this.billing.releaseExtra(target, h.holdId, chargeUnits, keyPrefix);
+          throw e instanceof LedgerError ? ledgerProblem(e) : e;
+        }
         await updateRental(this.k, c, id, {
-          plan_id: plan.id, plan_name: plan.name, plan_slug: plan.slug, resources: plan.resources,
+          plan_id: plan.id, resources: plan.resources,
           price_per_period: plan.display_tokens_per_period, units_per_period: plan.units_per_period,
-          weekly_hours: plan.weekly_hours, token_exempt: exempt, message: `Upgraded to ${plan.name}. Your files are kept.`,
+          weekly_hours: plan.weekly_hours, token_exempt: h.free && exempt, message: `Upgraded to ${plan.name}. Your files are kept.`,
         });
+        await audit(this.k, c, u.sub, 'plan_changed', id, { request_id: requestId, plan: plan.slug, live, chargeUnits, exempt: h.free });
       }
-      await audit(this.k, c, u.sub, 'plan_changed', id, { plan: plan.slug, live, chargeUnits });
     });
   }
 

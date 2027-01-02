@@ -133,7 +133,7 @@ const size = (mib: number): string => (mib >= 1024 ? `${mib / 1024} GB` : `${mib
 export const planSize = (p: Pick<Plan, 'resources'>): string => `${FRACTION[p.resources.cpu_millicores] ?? p.resources.cpu_millicores / 1000} CPU, ${size(p.resources.memory_mib)} memory`;
 export const planUse = (p: Plan): string => {
   const db = Number(p.resources.extra?.database_mib ?? 0);
-  return `${p.weekly_hours ? `${p.weekly_hours} hours${p.display_tokens_per_period ? ' total' : ' per week'}, ` : ''}${p.resources.storage_gib} GB storage${db ? (db <= 128 ? ', small database' : ', database') : ''}. ${p.description}`;
+  return `${p.weekly_hours ? `${p.weekly_hours} hours${p.display_tokens_per_period ? ', to be used within 7 days' : ' per week'}, ` : ''}${p.resources.storage_gib} GB storage${db ? (db <= 128 ? ', small database' : ', database') : ''}. ${p.description}`;
 };
 export const tokensPerWeek = (n: number): string => (n ? `${plural(n, 'token')} per week` : 'Free');
 

@@ -64,13 +64,15 @@ suite('plans by the week', () => {
   });
 
   it('refuses a renewal the balance does not cover', async () => {
-    const r = await w.up(STUDENT, 'playground-medium', LINUX);
+    await w.reset(6); w.build({}, false);
+    const r = await w.up(STUDENT, 'host-large', SITE('pricey'));
     await w.pass(6 * DAY + HOUR, 6 * HOUR);
     await expect(w.rentals.renew(STUDENT, r.id, crypto.randomUUID())).rejects.toMatchObject({ code: 'insufficient_funds' });
   });
 
   it('gives a renewed week without tokens hours, not days', async () => {
-    const r = await w.up(STUDENT, 'playground-medium', LINUX);
+    await w.reset(6); w.build({}, false);
+    const r = await w.up(STUDENT, 'host-large', SITE('grace'));
     await w.pool.query('UPDATE rentals SET periods_planned = 2 WHERE id = $1', [r.id]);
     await w.pass(WEEK + HOUR, HOUR);
     expect((await w.get(r.id)).grace_until).not.toBeNull();
