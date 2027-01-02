@@ -52,7 +52,11 @@ export function parseUpdate(raw: unknown): UpdateInfo | undefined {
 function parseRental(id: string, j: Json): BackendRental {
   if (!STATES.includes(j.state as BackendState)) throw new BackendError(502, 'bad_answer', `unknown state ${text(j.state, 40)}`);
   const update = parseUpdate(j.update);
-  return { ...(update ? { update } : {}), rental_id: id, state: j.state as BackendState, endpoints: parseEndpoints(j.endpoints), message: text(j.message), ...(text(j.reason, 40) ? { reason: text(j.reason, 40) } : {}) };
+  const rawRest = j.restricted && typeof j.restricted === 'object' ? j.restricted as Json : undefined;
+  const restricted = rawRest && text(rawRest.kind, 40)
+    ? { kind: text(rawRest.kind, 40), since: text(rawRest.since, 40) || new Date().toISOString(), ...(rawRest.facts && typeof rawRest.facts === 'object' ? { facts: rawRest.facts as Record<string, unknown> } : {}) }
+    : undefined;
+  return { ...(update ? { update } : {}), ...(restricted ? { restricted } : {}), rental_id: id, state: j.state as BackendState, endpoints: parseEndpoints(j.endpoints), message: text(j.message), ...(text(j.reason, 40) ? { reason: text(j.reason, 40) } : {}) };
 }
 
 function parseExport(j: Json): BackendExport {

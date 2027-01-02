@@ -75,7 +75,7 @@ const REASON: Record<string, string> = {
   platform_stopped: 'The platform stopped it', provision_timeout: 'It was not ready in time', backend_refused: 'The platform refused it', backend_failed: 'It could not start',
   platform_lost: 'The platform lost it', ledger_unavailable: 'Tokens could not be checked', account_inactive: 'Your account is not active',
 };
-export const reasonText = (s: string): string => REASON[s] ?? s;
+export const reasonText = (s: string): string => (s.startsWith('restricted:') ? `Stopped automatically: ${s.slice('restricted:'.length)}` : REASON[s] ?? s);
 
 export const status = (s: string) => `<span class="st st-${esc(s)}">${esc(LABEL[s] ?? s)}</span>`;
 export const plural = (n: number, word: string, many = `${word}s`) => `${n} ${n === 1 ? word : many}`;

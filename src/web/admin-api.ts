@@ -46,6 +46,7 @@ export function registerAdminApi(app: FastifyInstance, d: { rentals: Rentals; oi
   const rental = (r: Rental, problem?: Problem) => ({
     id: r.id, label: r.label, backend: r.backend, plan: r.plan_name ?? null, state: r.state, owner_sub: r.owner_sub, owner: r.owner_email ?? null, locked: r.admin_locked,
     created_at: r.created_at, why_stopped: r.stop_reason ? reasonText(r.stop_reason) : null, problem: problem ? { text: PROBLEM_LABEL[problem.problem], since: problem.since } : null,
+    restricted: r.restricted ?? null,
     can: LIVE_STATES.includes(r.state) ? ['stop'] : r.state === 'deleted' ? [] : [...(r.admin_locked ? ['unlock'] : []), ...(r.state === 'stopped' || r.state === 'failed' ? ['delete'] : [])],
   });
   app.get<{ Querystring: { state?: string; owner?: string; backend?: string; problems?: string } }>('/v1/admin/rentals', async (req) => {
@@ -83,6 +84,26 @@ export function registerAdminApi(app: FastifyInstance, d: { rentals: Rentals; oi
     if (!['open', 'pause', 'stop'].includes(String(b.do))) throw new HttpProblem(400, 'invalid_request', 'do must be open, pause or stop');
     const stopping = await rentals.admin.control(user(p), String(b.scope), b.do !== 'open', String(b.reason ?? ''), b.do === 'stop');
     return { ...(await switches()), stopping };
+  });
+
+  app.get('/v1/admin/blocked', async (req) => {
+    await staff(req, true, false);
+    return { items: await rentals.admin.blockedPeople() };
+  });
+  app.post('/v1/admin/blocked', async (req) => {
+    const p = await staff(req, true), b = bodyOf(req);
+    await rentals.admin.blockPerson(user(p), String(b.owner_sub ?? ''), String(b.reason ?? ''));
+    return { ok: true, items: await rentals.admin.blockedPeople() };
+  });
+  app.post<{ Params: { sub: string } }>('/v1/admin/blocked/:sub/lift', async (req) => {
+    const p = await staff(req, true);
+    await rentals.admin.unblockPerson(user(p), req.params.sub);
+    return { ok: true, items: await rentals.admin.blockedPeople() };
+  });
+  app.delete<{ Params: { sub: string } }>('/v1/admin/blocked/:sub', async (req) => {
+    const p = await staff(req, true);
+    await rentals.admin.unblockPerson(user(p), req.params.sub);
+    return { ok: true };
   });
 
   app.patch<{ Params: { slug: string } }>('/v1/admin/plans/:slug', async (req) => { const p = await staff(req, true); await rentals.admin.patchPlan(user(p), req.params.slug, bodyOf(req)); return settings(); });

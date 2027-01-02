@@ -172,6 +172,21 @@ export class Lifecycle {
         isGone(e) ? { rental_id: r.id, state: 'deleted', endpoints: [], message: '' } : undefined));
       if (b?.state === 'deleted') return this.fail(c, r, 'platform_lost', 'The platform no longer has this rental. Please tell the club.');
       if (b?.state === 'suspended' && !r.paused_at) {
+        if (b.restricted) {
+          const kind = b.restricted.kind;
+          const msg = `Your machine was stopped because of ${kind}. Files are kept. Contact the club.`;
+          await this.end(c, r, `restricted:${kind}`, msg);
+          await updateRental(this.k, c, r.id, { admin_locked: true, restricted: b.restricted, delete_after: null, next_check_at: NEVER });
+          const existing = await c.query(`SELECT 1 FROM abuse_reports WHERE rental_id = $1 AND category = 'automatic' AND state = 'open' LIMIT 1`, [r.id]);
+          if (!existing.rowCount) {
+            await c.query(
+              `INSERT INTO abuse_reports (rental_id, target, category, detail, reporter_sub, created_at, updated_at) VALUES ($1,$2,'automatic',$3,NULL,$4,$4)`,
+              [r.id, r.label, `Stopped automatically: ${kind}. Facts: ${JSON.stringify(b.restricted.facts ?? {})}`.slice(0, 4000), now],
+            );
+          }
+          await emitNotice(this.k, c, r, 'stopped', 'restricted');
+          return;
+        }
         // A machine nobody uses goes to sleep by itself. It is still rented; the member resumes it.
         if (!pausable(r) || b.reason !== 'idle') return this.end(c, r, 'platform_stopped', b.message || 'The platform stopped it. Your data is kept.');
         await this.markPaused(c, r, 'idle');

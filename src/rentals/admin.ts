@@ -1,4 +1,4 @@
-import { tx } from '../db.js';
+import { type Q, tx } from '../db.js';
 import { BACKENDS } from '../config.js';
 import { HttpProblem } from '../problem.js';
 import type { Lifecycle } from './lifecycle.js';
@@ -109,8 +109,38 @@ export class Admin {
       if (!r) throw new HttpProblem(404, 'unknown_rental', 'No such rental');
       if (!r.admin_locked) return;
       const keep = new Date(this.k.now().getTime() + this.k.s.stoppedKeepDays * 86_400_000);
-      await updateRental(this.k, c, id, { admin_locked: false, delete_after: keep, stopped_at: this.k.now(), deletion_notices: 0, next_check_at: this.k.now() });
+      await updateRental(this.k, c, id, { admin_locked: false, restricted: null, delete_after: keep, stopped_at: this.k.now(), deletion_notices: 0, next_check_at: this.k.now() });
       await audit(this.k, c, admin.sub, 'admin_unlock', id);
+    });
+  }
+
+  // ------------------------------------------------------------------------------------------------------------------ blocked people
+  async isBlocked(sub: string, q: Q = this.k.pool): Promise<boolean> {
+    return !!(await q.query('SELECT 1 FROM blocked_people WHERE owner_sub = $1', [sub])).rowCount;
+  }
+
+  async blockedPeople(): Promise<{ owner_sub: string; reason: string; blocked_by: string; created_at: Date }[]> {
+    return (await this.k.pool.query('SELECT owner_sub, reason, blocked_by, created_at FROM blocked_people ORDER BY created_at DESC LIMIT 200')).rows;
+  }
+
+  async blockPerson(admin: User, sub: string, reason: string): Promise<void> {
+    if (!UUID.test(sub)) throw new HttpProblem(400, 'invalid_request', 'Invalid user id');
+    const text = why(reason);
+    await tx(this.k.lockPool, async (c) => {
+      await c.query(
+        `INSERT INTO blocked_people (owner_sub, reason, blocked_by, created_at) VALUES ($1, $2, $3, $4)
+         ON CONFLICT (owner_sub) DO UPDATE SET reason = $2, blocked_by = $3, created_at = $4`,
+        [sub, text, admin.sub, this.k.now()],
+      );
+      await audit(this.k, c, admin.sub, 'admin_block_person', null, { owner_sub: sub, reason: text });
+    });
+  }
+
+  async unblockPerson(admin: User, sub: string): Promise<void> {
+    if (!UUID.test(sub)) throw new HttpProblem(400, 'invalid_request', 'Invalid user id');
+    await tx(this.k.lockPool, async (c) => {
+      const res = await c.query('DELETE FROM blocked_people WHERE owner_sub = $1', [sub]);
+      if (res.rowCount) await audit(this.k, c, admin.sub, 'admin_unblock_person', null, { owner_sub: sub });
     });
   }
 

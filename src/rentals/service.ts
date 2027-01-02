@@ -268,6 +268,7 @@ export class Rentals {
   private async mayStart(c: pg.PoolClient, sub: string, want: { backend: BackendName; resources: Plan['resources']; fresh: boolean; free: boolean }): Promise<void> {
     const { s, now } = this.k;
     if (this.k.backends[want.backend].mode === 'off') throw new HttpProblem(503, 'not_connected', 'Not available at the moment', 'This kind of rental is not available right now. Your data is kept.');
+    if (await this.admin.isBlocked(sub, c)) throw new HttpProblem(403, 'person_blocked', 'Your account cannot rent services', 'An administrator blocked new rentals for your account. Please contact the club.');
     const ctl = (await c.query<{ reason: string }>('SELECT reason FROM controls WHERE paused AND scope = ANY($1) AND NOT $2 = ANY(allowed_subs)', [['*', want.backend], sub])).rows[0];
     if (s.rentalsPaused || ctl) throw new HttpProblem(503, 'rentals_paused', 'Rentals are paused', ctl?.reason || 'The club paused new rentals for now.');
     const t = (await c.query<{ live: number; free: number; recent: number; cpu: number; mem: number; disk: number }>(
@@ -423,6 +424,7 @@ export class Rentals {
       if (LIVE_STATES.includes(r.state)) return; // double click
       if (r.state !== 'stopped' && r.state !== 'failed' || r.delete_requested) throw new HttpProblem(409, 'not_stopped', 'This rental cannot be started');
       if (r.admin_locked) throw new HttpProblem(403, 'locked', 'Stopped by an administrator', 'Please contact the club. Your data is kept meanwhile.');
+      if (await this.admin.isBlocked(u.sub, c)) throw new HttpProblem(403, 'person_blocked', 'Your account cannot rent services', 'An administrator blocked new rentals for your account. Please contact the club.');
       if (r.stop_reason === 'hours_used' && r.price_per_period > 0) throw new HttpProblem(409, 'hours_used', 'Session hours used up', 'Start a new paid session with "Change plan" to continue with your files.');
       const base = { ...r, periods_planned: r.periods_used, run_first_period: r.periods_used };
       const periods = this.count(periodsIn, bookable(base), r.period);
@@ -617,6 +619,7 @@ export class Rentals {
       if (done.rowCount) return;
       if (r.kind !== 'linux' || r.state === 'deleted' || r.delete_requested) throw new HttpProblem(409, 'not_offered', 'Plan cannot be changed for this rental');
       if (r.admin_locked) throw new HttpProblem(403, 'locked', 'Stopped by an administrator', 'Please contact the club. Your data is kept meanwhile.');
+      if (await this.admin.isBlocked(u.sub, c)) throw new HttpProblem(403, 'person_blocked', 'Your account cannot rent services', 'An administrator blocked new rentals for your account. Please contact the club.');
       const live = LIVE_STATES.includes(r.state);
       if (live && plan.display_tokens_per_period <= r.price_per_period) {
         throw new HttpProblem(400, 'invalid_request', 'Choose a higher plan', 'Running sessions can only be upgraded to a higher plan. Wait for this session to end to restart on the same or smaller plan.');
@@ -925,6 +928,7 @@ export class Rentals {
     await this.listings.forget(sub);
     await this.k.pool.query('DELETE FROM queue_entries WHERE owner_sub = $1', [sub]);
     await this.k.pool.query('DELETE FROM running_hours WHERE owner_sub = $1', [sub]);
+    await this.k.pool.query('DELETE FROM blocked_people WHERE owner_sub = $1', [sub]);
     await this.k.pool.query('DELETE FROM sessions WHERE sub = $1', [sub]);
     await this.k.pool.query('UPDATE controls SET allowed_subs = array_remove(allowed_subs, $1) WHERE $1 = ANY(allowed_subs)', [sub]);
     await audit(this.k, this.k.pool, 'system', 'account_closed', null, { owner_sub: sub, rentals: rows.length });

@@ -39,8 +39,10 @@ export interface UpdateInfo {
 export interface BackendRental {
   rental_id: string;
   state: BackendState;
-  /** Why it is suspended: "idle" (nobody used it) or "time_over". */
+  /** Why it is suspended: "idle" (nobody used it), "time_over" or "restricted". */
   reason?: string;
+  /** Set when stopped automatically for confirmed abuse (mining, scanning). */
+  restricted?: { kind: string; since: string; facts?: Record<string, unknown> } | null;
   endpoints: Endpoint[];
   message: string;
   /** Absent: this platform or this version of it does not follow repositories. */

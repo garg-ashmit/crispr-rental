@@ -41,7 +41,7 @@ export interface Rental {
   periods_planned: number; periods_used: number; run_first_period: number; pending_op: 'create' | 'resume';
   provision_started_at: Date | null; started_at: Date | null; stopped_at: Date | null; grace_until: Date | null; delete_after: Date | null;
   delete_requested: boolean; deleted_at: Date | null; unbilled_seconds: number; backend_checked_at: Date | null;
-  stop_requested_at: Date | null; stop_request: StopRequest | null; admin_locked: boolean; env_names: string[]; claim_name: string | null;
+  stop_requested_at: Date | null; stop_request: StopRequest | null; admin_locked: boolean; restricted?: { kind: string; since: string; facts?: Record<string, unknown> } | null; env_names: string[]; claim_name: string | null;
   deletion_notices: number; backend_failed_at: Date | null; delete_requested_at: Date | null;
   kind: Kind; weekly_hours: number | null;
   kept_until: Date | null; purge_copy: boolean; restore_from: string | null; restored_rental: string | null;
@@ -140,7 +140,7 @@ export function bookable(r: Pick<Rental, 'max_periods' | 'periods_planned' | 'pe
 export async function updateRental(k: Core, c: Q, id: string, fields: Partial<Rental>): Promise<void> {
   const cols: Record<string, unknown> = { ...fields, updated_at: k.now() };
   // node-postgres would turn a JavaScript array into a PostgreSQL array; these two columns are jsonb.
-  for (const j of ['endpoints', 'stop_request', 'spec', 'update_info', 'resources']) if (cols[j]) cols[j] = JSON.stringify(cols[j]);
+  for (const j of ['endpoints', 'stop_request', 'spec', 'update_info', 'resources', 'restricted']) if (cols[j]) cols[j] = JSON.stringify(cols[j]);
   const keys = Object.keys(cols);
   await c.query(`UPDATE rentals SET ${keys.map((key, i) => `${key} = $${i + 2}`).join(', ')} WHERE id = $1`, [id, ...keys.map((key) => cols[key])]);
 }
